@@ -102,6 +102,63 @@ describe("ShopwareHydrator.hydrateEnvWithProductsDirect - prices", () => {
         expect(price?.regulationPrice?.currencyId).toBe(price?.currencyId ?? "missing");
     });
 
+    test("the list-price style sends the list price without a regulation price", async () => {
+        const { hydrator, syncOps } = createMockShop();
+
+        await hydrator.hydrateEnvWithProductsDirect(
+            [
+                {
+                    ...baseProduct(),
+                    hasSalesPrice: true,
+                    salePercentage: 0.2,
+                    salePriceStyle: "list-price",
+                },
+            ],
+            "sc-1",
+            "nav-1"
+        );
+
+        const price = productPayloads(syncOps)[0]?.price[0];
+        expect(price?.gross).toBe(80);
+        expect(price?.listPrice?.gross).toBe(100);
+        expect(price).not.toHaveProperty("regulationPrice");
+    });
+
+    test("the regulation-price style sends list and regulation price", async () => {
+        const { hydrator, syncOps } = createMockShop();
+
+        await hydrator.hydrateEnvWithProductsDirect(
+            [
+                {
+                    ...baseProduct(),
+                    hasSalesPrice: true,
+                    salePercentage: 0.2,
+                    salePriceStyle: "regulation-price",
+                },
+            ],
+            "sc-1",
+            "nav-1"
+        );
+
+        const price = productPayloads(syncOps)[0]?.price[0];
+        expect(price?.listPrice?.gross).toBe(100);
+        expect(price?.regulationPrice?.gross).toBe(90);
+    });
+
+    test("a sale style without a sale sends neither list nor regulation price", async () => {
+        const { hydrator, syncOps } = createMockShop();
+
+        await hydrator.hydrateEnvWithProductsDirect(
+            [{ ...baseProduct(), hasSalesPrice: false, salePriceStyle: "list-price" }],
+            "sc-1",
+            "nav-1"
+        );
+
+        const price = productPayloads(syncOps)[0]?.price[0];
+        expect(price?.listPrice).toBeUndefined();
+        expect(price?.regulationPrice).toBeUndefined();
+    });
+
     test("regular products get neither list nor regulation price", async () => {
         const { hydrator, syncOps } = createMockShop();
 

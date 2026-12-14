@@ -7,6 +7,7 @@
  * 3. CMS element sub-categories (Text, Images, Video, etc.)
  * 4. Products sub-category (navigation)
  * 5. Product type sub-categories (Simple, Variant, Digital, Media)
+ * 6. "Price display" listing with one product per product box price line
  */
 
 import * as fs from "node:fs";
@@ -36,6 +37,7 @@ import {
 } from "../../utils/index.js";
 import { MEDIA_SHOWCASE_PRODUCT_ID } from "../media-product-processor.js";
 import { BaseCmsProcessor } from "./base-processor.js";
+import { ensurePriceDisplayCategory, PRICE_DISPLAY_CATEGORY } from "./price-display-category.js";
 
 /** CMS element category configuration matching Shopware admin block categories */
 const CMS_CATEGORIES = [
@@ -258,6 +260,8 @@ class TestingProcessorImpl extends BaseCmsProcessor implements PostProcessor {
         if (!productsCategoryId) return null;
 
         await this.createProductCategories(context, productsCategoryId, errors);
+        const priceDisplayError = await ensurePriceDisplayCategory(context, productsCategoryId);
+        if (priceDisplayError) errors.push(priceDisplayError);
         return productsCategoryId;
     }
 
@@ -316,7 +320,7 @@ class TestingProcessorImpl extends BaseCmsProcessor implements PostProcessor {
             context,
             productsCategoryId,
             "Products",
-            PRODUCT_CATEGORIES,
+            [...PRODUCT_CATEGORIES, { name: PRICE_DISPLAY_CATEGORY }],
             result
         );
     }

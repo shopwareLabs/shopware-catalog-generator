@@ -201,8 +201,21 @@ export interface ProductMetadata {
     /** Sale percentage (e.g., 0.2 = 20% off) */
     salePercentage?: number;
 
+    /**
+     * How a sale shows in the product box: a struck-through list price ("x% saved"), or the
+     * lowest price of the last 30 days ("Previously"), which hides the list price. Set for
+     * sale products by `applyPriceDisplay()`; missing in older blueprints (= regulation price).
+     */
+    salePriceStyle?: SalePriceStyle;
+
     /** Whether this product has tiered quantity pricing (~10%) */
     hasTieredPricing: boolean;
+
+    /**
+     * Price line of the storefront product box this product is set up to show. At least one
+     * product per role, set by `applyPriceDisplay()` (see src/blueprint/price-display.ts).
+     */
+    priceDisplay?: PriceDisplayRole;
 
     // Storefront flags
     /** Whether this product is marked as topseller (~10%) */
@@ -255,6 +268,30 @@ export interface ProductMetadata {
     /** Values for the `catalog_generator` custom field set (see fixtures/custom-fields.ts) */
     customFields?: ProductCustomFieldValues;
 }
+
+/** How a sale price shows in the product box */
+export type SalePriceStyle = "list-price" | "regulation-price";
+
+/**
+ * Price lines of the storefront product box (`component/product/card/price-unit.html.twig`).
+ * Some lines hide each other, so each role belongs to its own product:
+ * - `reference-price`: content and reference price ("6 Piece ($1.56 / 1 Piece)")
+ * - `list-price`: struck-through list price plus "x% saved"
+ * - `regulation-price`: "Previously" line with a percentage
+ * - `tiered-price`: "From" price via quantity tiers
+ * - `variant-parent-price`: "From" price of a variant parent shown in the listing
+ * - `variant-cheapest-price`: "Variants from" line of a listed variant with a cheaper sibling
+ */
+export const PRICE_DISPLAY_ROLES = [
+    "reference-price",
+    "list-price",
+    "regulation-price",
+    "tiered-price",
+    "variant-parent-price",
+    "variant-cheapest-price",
+] as const;
+
+export type PriceDisplayRole = (typeof PRICE_DISPLAY_ROLES)[number];
 
 /** Packaging data of a product (mirrors Shopware's unit/purchaseUnit/referenceUnit/packUnit) */
 export interface ProductPackaging {

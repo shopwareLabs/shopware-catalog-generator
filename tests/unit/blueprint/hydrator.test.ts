@@ -17,6 +17,8 @@ import type {
 } from "../../../src/types/index.js";
 
 import { BlueprintHydrator } from "../../../src/blueprint/hydrator.js";
+import { createTestProduct } from "../../helpers/blueprint-factory.js";
+import { MockTextProvider as SchemaTextProvider } from "../../mocks/index.js";
 
 // Test cache directory
 const TEST_CACHE_DIR = "./test-generated-hydrator";
@@ -938,5 +940,39 @@ describe("BlueprintHydrator.hydrateVariantsOnly", () => {
         expect(provider.calls).toBe(0);
         expect(configs?.[0]?.selectedOptions).toEqual(["Red", "Navy"]);
         expect(configs?.[1]?.selectedOptions).toEqual(["S", "M", "L"]);
+    });
+});
+
+describe("BlueprintHydrator.hydratePackagingOnly", () => {
+    afterEach(() => {
+        fs.rmSync(TEST_CACHE_DIR, { recursive: true, force: true });
+    });
+
+    test("packs the products the AI picks and keeps everything else", async () => {
+        const provider = new SchemaTextProvider();
+        provider.setResponse("ProductPacks", {
+            packs: [{ index: 2, pack: "Box (12 Piece)", min: 20, max: 30 }],
+        });
+        const existing: HydratedBlueprint = {
+            ...createTestHydratedBlueprint(),
+            products: [
+                createTestProduct({ id: "a", name: "Lamp" }),
+                createTestProduct({ id: "b", name: "Candles" }),
+            ],
+        };
+
+        const result = await new BlueprintHydrator(provider, TEST_CACHE_DIR).hydratePackagingOnly(
+            existing
+        );
+
+        expect(provider.getCalls().map((c) => c.schemaName)).toEqual(["ProductPacks"]);
+        expect(provider.getCalls()[0]?.messages[1]?.content).toContain('Store: "test-furniture"');
+        expect(result.products.map((p) => p.metadata.packaging?.packUnit)).toEqual([
+            undefined,
+            "Box",
+        ]);
+        expect(result.products.map((p) => p.name)).toEqual(["Lamp", "Candles"]);
+        expect(result.categories).toEqual(existing.categories);
+        expect(result.hydratedAt).not.toBe(existing.hydratedAt);
     });
 });

@@ -3,10 +3,14 @@ import { describe, expect, test } from "bun:test";
 import type { ShopwareFilter } from "../../../src/shopware/api-helpers.js";
 import type { BlueprintProduct, HydratedBlueprint } from "../../../src/types/index.js";
 import type { FeatureCheck, FeatureCheckContext } from "../../e2e/checks/index.js";
+import type { PriceProductRow } from "../../e2e/checks/price-checks.js";
 
+import { PRICE_DISPLAY_CATEGORY } from "../../../src/post-processors/cms/price-display-category.js";
 import { ShopwareCapabilities } from "../../../src/shopware/index.js";
+import { PRICE_DISPLAY_ROLES } from "../../../src/types/index.js";
 import { expectedVariantCounts } from "../../e2e/checks/catalog-checks.js";
 import { FEATURE_CHECKS, runFeatureChecks, unsupportedReason } from "../../e2e/checks/index.js";
+import { priceRoleProblem } from "../../e2e/checks/price-checks.js";
 import { pass } from "../../e2e/checks/types.js";
 import { createTestBlueprint, createTestProduct } from "../../helpers/blueprint-factory.js";
 import { createMockDataCache } from "../../mocks/index.js";
@@ -260,5 +264,225 @@ describe("product-type check", () => {
             status: "fail",
             detail: '1/2 products are not "physical"',
         });
+    });
+});
+
+describe("priceRoleProblem", () => {
+    const row = (overrides: Partial<PriceProductRow>): PriceProductRow => ({
+        id: "p",
+        ...overrides,
+    });
+
+    test("reference price needs a unit with different purchase and reference unit", () => {
+        const ok = row({ unitId: "u", purchaseUnit: 6, referenceUnit: 1 });
+
+        expect(priceRoleProblem("reference-price", ok, [])).toBeNull();
+        expect(priceRoleProblem("reference-price", { ...ok, unitId: null }, [])).toBe(
+            "no unit with different purchase and reference unit"
+        );
+        expect(priceRoleProblem("reference-price", { ...ok, purchaseUnit: 1 }, [])).not.toBeNull();
+    });
+
+    test("list price needs a list price and no regulation price", () => {
+        const listed = row({ price: [{ gross: 80, listPrice: { gross: 100 } }] });
+
+        expect(priceRoleProblem("list-price", listed, [])).toBeNull();
+        expect(priceRoleProblem("list-price", row({ price: [{ gross: 80 }] }), [])).toBe(
+            "no list price"
+        );
+        expect(
+            priceRoleProblem(
+                "list-price",
+                row({
+                    price: [
+                        { gross: 80, listPrice: { gross: 100 }, regulationPrice: { gross: 90 } },
+                    ],
+                }),
+                []
+            )
+        ).toBe("regulation price hides the list price");
+    });
+
+    test("regulation price must be above the price", () => {
+        const price = (regulation: number): PriceProductRow =>
+            row({ price: [{ gross: 80, regulationPrice: { gross: regulation } }] });
+
+        expect(priceRoleProblem("regulation-price", price(90), [])).toBeNull();
+        expect(priceRoleProblem("regulation-price", price(80), [])).toBe(
+            "no regulation price above the price"
+        );
+        expect(priceRoleProblem("regulation-price", row({}), [])).not.toBeNull();
+    });
+
+    test("tiered price needs two quantity tiers", () => {
+        const tiers = row({ prices: [{ quantityStart: 1 }, { quantityStart: 10 }] });
+
+        expect(priceRoleProblem("tiered-price", tiers, [])).toBeNull();
+        expect(priceRoleProblem("tiered-price", row({ prices: [{ quantityStart: 1 }] }), [])).toBe(
+            "fewer than two quantity tiers"
+        );
+    });
+
+    test("variant parent price needs displayParent", () => {
+        const shown = row({ variantListingConfig: { displayParent: true } });
+
+        expect(priceRoleProblem("variant-parent-price", shown, [])).toBeNull();
+        expect(priceRoleProblem("variant-parent-price", row({}), [])).toBe("displayParent not set");
+    });
+
+    test("variant cheapest price needs a main variant with a cheaper sibling", () => {
+        const parent = row({ variantListingConfig: { mainVariantId: "main" } });
+        const main = row({ id: "main", price: [{ gross: 30 }] });
+        const cheap = row({ id: "cheap", price: [{ gross: 20 }] });
+        const same = row({ id: "same", price: [{ gross: 30 }] });
+
+        expect(priceRoleProblem("variant-cheapest-price", parent, [main, cheap])).toBeNull();
+        expect(priceRoleProblem("variant-cheapest-price", parent, [main, same])).toBe(
+            "no cheaper sibling variant"
+        );
+        expect(priceRoleProblem("variant-cheapest-price", parent, [cheap])).toBe(
+            "main variant not found"
+        );
+        expect(priceRoleProblem("variant-cheapest-price", row({}), [main, cheap])).toBe(
+            "no main variant"
+        );
+    });
+
+    test("variant roles fail when the parent has quantity tiers", () => {
+        const tiers = [{ quantityStart: 1 }, { quantityStart: 10 }];
+        const parent = row({
+            variantListingConfig: { displayParent: true, mainVariantId: "main" },
+            prices: tiers,
+        });
+        const main = row({ id: "main", price: [{ gross: 30 }] });
+        const cheap = row({ id: "cheap", price: [{ gross: 20 }] });
+
+        expect(priceRoleProblem("variant-parent-price", parent, [])).toBe(
+            "parent has quantity tiers"
+        );
+        expect(priceRoleProblem("variant-cheapest-price", parent, [main, cheap])).toBe(
+            "parent has quantity tiers"
+        );
+    });
+});
+
+describe("price-display check", () => {
+    const check = findCheck("price-display");
+    const listed = [{ id: "pd-cat", name: PRICE_DISPLAY_CATEGORY }];
+    const blueprint = blueprintWith([
+        createTestProduct({
+            id: "ref",
+            name: "Socks",
+            metadata: { priceDisplay: "reference-price" },
+        }),
+        createTestProduct({ id: "tier", name: "Mug", metadata: { priceDisplay: "tiered-price" } }),
+        createTestProduct({ id: "plain" }),
+    ]);
+
+    function searchWith(rows: Array<Record<string, unknown>>): SearchHandler {
+        return (_entity, filters) => (filters[0]?.field === "parentId" ? [] : rows);
+    }
+
+    const refRow = {
+        id: "ref",
+        unitId: "u",
+        purchaseUnit: 6,
+        referenceUnit: 1,
+        categories: listed,
+        categoryTree: ["root", "pd-cat"],
+    };
+    const tierRow = {
+        id: "tier",
+        prices: [{ quantityStart: 1 }, { quantityStart: 10 }],
+        categories: listed,
+        categoryTree: ["root", "pd-cat"],
+    };
+
+    test("skips a blueprint without price display roles", async () => {
+        const outcome = await check.run(createContext());
+
+        expect(outcome).toEqual({ status: "skip", detail: "blueprint has no price display roles" });
+    });
+
+    test("passes and lists the roles without a product", async () => {
+        const outcome = await check.run(
+            createContext({ blueprint, search: searchWith([refRow, tierRow]) })
+        );
+
+        expect(outcome.status).toBe("pass");
+        expect(outcome.detail).toBe(
+            `2/${PRICE_DISPLAY_ROLES.length} price lines (no product for list-price, regulation-price, variant-parent-price, variant-cheapest-price)`
+        );
+    });
+
+    test("fails for a role product that cannot show its line", async () => {
+        const outcome = await check.run(
+            createContext({
+                blueprint,
+                search: searchWith([{ ...refRow, unitId: null }, tierRow]),
+            })
+        );
+
+        expect(outcome).toEqual({
+            status: "fail",
+            detail: "reference-price: Socks no unit with different purchase and reference unit",
+        });
+    });
+
+    test("fails for a role product missing in Shopware or in the testing category", async () => {
+        const outcome = await check.run(
+            createContext({ blueprint, search: searchWith([{ ...tierRow, categories: [] }]) })
+        );
+
+        expect(outcome).toEqual({
+            status: "fail",
+            detail: `reference-price: Socks not in Shopware; tiered-price: Mug not in "${PRICE_DISPLAY_CATEGORY}"`,
+        });
+    });
+
+    test("fails for a role product whose category index misses the testing category", async () => {
+        // Assigned through the category only: the mapping exists, the listing still hides it
+        const outcome = await check.run(
+            createContext({
+                blueprint,
+                search: searchWith([refRow, { ...tierRow, categoryTree: ["root"] }]),
+            })
+        );
+
+        expect(outcome).toEqual({
+            status: "fail",
+            detail: `tiered-price: Mug in "${PRICE_DISPLAY_CATEGORY}" but not in its category index`,
+        });
+    });
+
+    test("checks the variant cheapest price against the children of the parent", async () => {
+        const variantBlueprint = blueprintWith([
+            createTestProduct({
+                id: "v",
+                name: "Boots",
+                metadata: { isVariant: true, priceDisplay: "variant-cheapest-price" },
+            }),
+        ]);
+        const search: SearchHandler = (_entity, filters) => {
+            if (filters[0]?.field !== "parentId") {
+                return [
+                    {
+                        id: "v",
+                        variantListingConfig: { mainVariantId: "big" },
+                        categories: listed,
+                        categoryTree: ["pd-cat"],
+                    },
+                ];
+            }
+            return [
+                { id: "big", parentId: "v", price: [{ gross: 50 }] },
+                { id: "small", parentId: "v", price: [{ gross: 40 }] },
+                { id: "other", parentId: "elsewhere", price: [{ gross: 10 }] },
+            ];
+        };
+
+        const outcome = await check.run(createContext({ blueprint: variantBlueprint, search }));
+
+        expect(outcome.status).toBe("pass");
     });
 });

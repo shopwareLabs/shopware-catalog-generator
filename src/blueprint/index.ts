@@ -14,6 +14,13 @@ export {
     normalizeProductColors,
 } from "./color-system.js";
 export {
+    applyPriceDisplay,
+    defaultSalePriceStyle,
+    formatPriceDisplay,
+    hasVariantPriceSpread,
+} from "./price-display.js";
+export type { PriceDisplayResult } from "./price-display.js";
+export {
     estimateHydrationCost,
     estimateTranslationCost,
     estimateTranslationSource,

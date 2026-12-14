@@ -68,9 +68,20 @@ function describePack(pack: { packUnit: string; purchaseUnit: number; unitName: 
     return `${pack.packUnit} (${pack.purchaseUnit} ${pack.unitName})`;
 }
 
-const PACK_CHOICES = PACKAGING_OPTIONS.map((o) =>
+/** Pack labels the AI can choose from ("Pair (2 Piece)", ...) */
+export const PACK_CHOICES = PACKAGING_OPTIONS.map((o) =>
     describePack({ ...o, unitName: findPackagingUnit(o.unitShortCode)?.name ?? o.unitShortCode })
 );
+
+/** Packaging option for a pack label from PACK_CHOICES; undefined for unknown labels */
+export function packagingFromLabel(label: string): ProductPackaging | undefined {
+    const normalized = label.trim().toLowerCase();
+    if (normalized === "") return undefined;
+    const option = PACKAGING_OPTIONS.find((o) => normalized.startsWith(o.packUnit.toLowerCase()));
+    if (!option) return undefined;
+    const unit = findPackagingUnit(option.unitShortCode);
+    return { ...option, unitName: unit?.name ?? option.unitShortCode };
+}
 
 /**
  * Packaging for a pack answer: unchanged, another option, or none.
@@ -83,14 +94,11 @@ export function resolvePackaging(
     if (!current || answer === undefined) return current;
     const label = answer?.trim().toLowerCase() ?? NO_PACK;
     if (label === NO_PACK || label === "") return undefined;
-    const option = PACKAGING_OPTIONS.find((o) => label.startsWith(o.packUnit.toLowerCase()));
-    if (!option) return current;
-    const unit = findPackagingUnit(option.unitShortCode);
-    return { ...option, unitName: unit?.name ?? option.unitShortCode };
+    return packagingFromLabel(label) ?? current;
 }
 
 /** Name of the most specific category the product is assigned to */
-function productCategoryName(
+export function productCategoryName(
     product: BlueprintProduct,
     categories: Map<string, BlueprintCategory>
 ): string {
@@ -164,11 +172,7 @@ export function normalizePriceRange(min: number, max: number): PriceRange | null
 }
 
 function parseAnswers(response: string, count: number): Map<number, PriceAnswer> {
-    const json = response
-        .replace(/```json?\n?/g, "")
-        .replace(/```\n?/g, "")
-        .trim();
-    const parsed = PriceAnswerSchema.parse(JSON.parse(json));
+    const parsed = PriceAnswerSchema.parse(JSON.parse(stripJsonFence(response)));
     return new Map(
         parsed.prices
             .filter((p) => p.index >= 1 && p.index <= count)
@@ -227,6 +231,14 @@ export function rollPrice(productId: string, range: PriceRange): number {
     const logMin = Math.log(range.min);
     const logMax = Math.log(range.max);
     return toShopPrice(Math.exp(logMin + random() * (logMax - logMin)));
+}
+
+/** Strip a Markdown code fence around a JSON answer */
+export function stripJsonFence(response: string): string {
+    return response
+        .replace(/```json?\n?/g, "")
+        .replace(/```\n?/g, "")
+        .trim();
 }
 
 function chunk<T>(items: T[], size: number): T[][] {

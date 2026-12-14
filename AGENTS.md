@@ -78,6 +78,7 @@ src/
 │   ├── variant-settings.ts   # Variant settings: resolve, assign variant products, pick, cap, re-pick
 │   ├── color-system.ts       # Colour system: shades in "Color", families in "Color family" (no AI)
 │   ├── property-synonyms.ts  # Merge property groups that name the same thing ("Outlet" / "Outlets")
+│   ├── price-display.ts      # One product per product box price line (list, regulation, From, ...)
 │   └── hydrators/            # Specialized hydration modules
 │       ├── index.ts          # Re-exports all hydrators
 │       ├── category.ts       # Category names/descriptions via AI
@@ -89,6 +90,7 @@ src/
 │       ├── color-shades.ts   # AI hex + family for unknown shade names (store context)
 │       ├── theme.ts          # AI brand color generation
 │       ├── prices.ts         # Realistic prices (AI price range per product, seeded roll)
+│       ├── packaging.ts      # A few products in fitting packs (reference price line)
 │       ├── manufacturers.ts  # Fictional brands per category branch (one AI call per store)
 │       └── names.ts          # Unique product names, variant values out of parent names
 │
@@ -107,6 +109,7 @@ src/
 │   │   ├── commerce-processor.ts # Commerce elements demo page
 │   │   ├── form-processor.ts # Form elements demo page
 │   │   ├── footer-pages-processor.ts # Shared footer and legal pages
+│   │   ├── price-display-category.ts # Testing > Products > Price display listing
 │   │   └── testing-processor.ts # Orchestrator (Testing hierarchy)
 │   ├── cross-selling-processor.ts # Category-based cross-selling
 │   ├── customer-processor.ts     # Demo customer accounts with B2B group
@@ -120,6 +123,7 @@ src/
 │   ├── promotion-processor.ts # Demo promotion codes (WELCOME10, SUMMER20, SAVE15, FREESHIP)
 │   ├── variant-processor.ts  # Variant product creation
 │   ├── variant-reconcile.ts  # Plan missing/stale variants of half-created variant products
+│   ├── variant-listing.ts    # variantListingConfig per variant parent (price display roles)
 │   ├── variant-image-processor.ts # Colour images + gallery per colour variant
 │   ├── review-processor.ts   # Variable review counts, spread across SalesChannel languages
 │   ├── translation-processor.ts # Writes cached translations (no AI)
@@ -454,6 +458,31 @@ generate / process ──▶ translations + reviews processors ◀┘ (no AI)
 - **Reviews:** a `product_review` has exactly one language, so review _i_ is written in
   language _i % n_. Review IDs are deterministic, so re-runs upsert the same rows. Products
   with reviews from older runs (random IDs) are skipped with a cleanup hint.
+
+### Price display (product box price lines)
+
+The storefront product box (`component/product/card/price-unit.html.twig`) hides some price
+lines behind others: a regulation price hides the list price, a "From" price hides both.
+`applyPriceDisplay()` (`src/blueprint/price-display.ts`, no AI) gives each line its own product
+and stores the role in `metadata.priceDisplay`:
+
+| Role                     | Line in the box                       | Set up by                                       |
+| ------------------------ | ------------------------------------- | ----------------------------------------------- |
+| `reference-price`        | Content and reference price           | Pack unit (`--only=packaging` if none)          |
+| `list-price`             | Struck-through list price, "x% saved" | Sale with `salePriceStyle: "list-price"`        |
+| `regulation-price`       | "Previously" with a percentage        | Sale with `salePriceStyle: "regulation-price"`  |
+| `tiered-price`           | "From", advanced prices               | Quantity tiers on the "Always valid" rule       |
+| `variant-parent-price`   | "From", variants                      | `variantListingConfig.displayParent` (variants) |
+| `variant-cheapest-price` | "Variants from"                       | `mainVariantId` = most expensive variant        |
+
+- Sale products are split 50/50 (seeded by product ID) into list price only and list price plus
+  regulation price (`metadata.salePriceStyle`). Older blueprints get the style at `generate`.
+- Variant roles only go to parents whose variants differ in price.
+- It runs after hydration and in `generate` (older blueprints and templates), like the colour system.
+- `cms-testing` lists the role products under Testing > Products > Price display, so one listing
+  page shows every line. The `price-display` E2E check verifies the Shopware data per role.
+- Not product data: the add-to-cart button needs `core.listing.allowBuyInListing`, and the net
+  tax notice shows when logged in as a B2B demo customer (`displayGross: false`).
 
 ### Shopware Version Gating
 
@@ -1244,6 +1273,7 @@ bun run blueprint hydrate --name=music --only=properties  # Properties only
 bun run blueprint hydrate --name=music --only=variants --variant-colors=6  # More colour variants
 bun run blueprint hydrate --name=music --only=variant-images  # Recolour images per colour variant
 bun run blueprint hydrate --name=music --only=prices      # Realistic prices (keeps names)
+bun run blueprint hydrate --name=music --only=packaging   # A few products in fitting packs (reference price)
 bun run blueprint hydrate --name=music --only=names       # Unique names, no variant values in parent names
 bun run blueprint hydrate --name=music --only=manufacturers  # Fictional brands that fit the store
 bun run blueprint hydrate --name=music --rehydrate        # Full re-hydration
@@ -1318,7 +1348,7 @@ the largest other group shrinks first (down to 2), then the colours, then other 
 ```bash
 bun run blueprint hydrate \
   --name=NAME              # Required: SalesChannel name
-  --only=MODE              # Selective: "categories", "properties", "cms", "variants", "variant-images", "prices", "names" or "manufacturers"
+  --only=MODE              # Selective: "categories", "properties", "cms", "variants", "variant-images", "prices", "packaging", "names" or "manufacturers"
   --rehydrate              # Force full re-hydration (changes names, triggers image regen)
 ```
 
@@ -1350,6 +1380,11 @@ Hydration modes:
   name another product already has ("750 ml" and "750ml" count as the same). One AI call per 25
   duplicates; descriptions, properties and images stay (`hydrators/names.ts`). A full hydration
   runs this pass too
+- **--only=packaging**: Make sure the store has at least two packed products (`MIN_PACKED_PRODUCTS`),
+  so the content and reference price line shows ("6 Piece ($1.56 / 1 Piece)"). The price pass
+  drops packs that do not fit, which left some templates without any. One AI call picks products
+  shops really sell in one of the `PACKAGING_OPTIONS` packs and prices the whole pack; no call when
+  there are enough (`hydrators/packaging.ts`). A full hydration runs this pass too
 - **--only=manufacturers**: Replace the placeholder brands ("Artisan Home", "Premium Craft", the
   same in every store) with fictional brands that fit the store. One AI call per store; products
   that shared a brand keep sharing one, per top-level category (`hydrators/manufacturers.ts`).
@@ -1363,7 +1398,7 @@ Safety: If hydrated blueprint exists, requires `--only` or `--rehydrate` to prev
 ```bash
 bun run blueprint estimate \
   --name=NAME              # Required: SalesChannel name (blueprint must exist)
-  --only=MODE              # Optional: forecast a selective run ("categories", "properties", "cms", "variants", "variant-images", "prices", "names", "manufacturers")
+  --only=MODE              # Optional: forecast a selective run ("categories", "properties", "cms", "variants", "variant-images", "prices", "packaging", "names", "manufacturers")
   --languages=LIST         # Optional: also forecast translation ("de-DE,fr-FR", "all", "none")
 ```
 

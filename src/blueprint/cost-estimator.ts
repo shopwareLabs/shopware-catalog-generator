@@ -30,6 +30,11 @@ import type {
 import { OPENAI_IMAGE_PRICES, OPENAI_TEXT_PRICES, PRICING_AS_OF } from "../fixtures/index.js";
 import { countCategories } from "../utils/index.js";
 import { findDuplicateNameProducts, NAME_BATCH_SIZE } from "./hydrators/names.js";
+import {
+    countPackedProducts,
+    MIN_PACKED_PRODUCTS,
+    PACKAGING_CANDIDATE_LIMIT,
+} from "./hydrators/packaging.js";
 import { PRICE_BATCH_SIZE } from "./hydrators/prices.js";
 import { VARIANT_COLOR_BATCH_SIZE } from "./hydrators/product.js";
 import {
@@ -61,6 +66,7 @@ const TOKENS = {
     prices: { input: 250, inputPerProduct: 25, outputPerProduct: 20 },
     names: { input: 1800, inputPerProduct: 90, outputPerProduct: 25 },
     manufacturers: { input: 300, inputPerBranch: 60, outputPerBranch: 30 },
+    packaging: { input: 350, inputPerProduct: 15, output: 60 },
 } as const;
 
 /** Blueprint shape the estimator needs */
@@ -331,6 +337,11 @@ const TEXT_STEPS: TextStep[] = [
     },
     { scopes: ["full", "cms"], build: (input) => cmsItem(input.cms) },
     { scopes: ["full", "prices"], build: (input) => priceItem(input.blueprint.products.length) },
+    // Full runs count the call: the price pass before it may drop the packs
+    {
+        scopes: ["full", "packaging"],
+        build: (input) => packagingItem(input.blueprint.products, input.scope === "full"),
+    },
     { scopes: ["names"], build: (input) => nameItem(input.blueprint.products) },
     {
         scopes: ["full", "manufacturers"],
@@ -367,6 +378,21 @@ function nameItem(products: BlueprintProduct[]): TextCostItem {
         calls,
         inputTokens: calls * TOKENS.names.input + duplicates * TOKENS.names.inputPerProduct,
         outputTokens: duplicates * TOKENS.names.outputPerProduct,
+    };
+}
+
+/** One call when the store has too few packed products (always counted for full runs) */
+function packagingItem(products: BlueprintProduct[], full: boolean): TextCostItem | null {
+    if (!full && countPackedProducts(products) >= MIN_PACKED_PRODUCTS) return null;
+    const candidates = Math.min(
+        products.filter((p) => !p.metadata.isVariant).length,
+        PACKAGING_CANDIDATE_LIMIT
+    );
+    return {
+        label: "Packaging",
+        calls: candidates > 0 ? 1 : 0,
+        inputTokens: TOKENS.packaging.input + candidates * TOKENS.packaging.inputPerProduct,
+        outputTokens: TOKENS.packaging.output,
     };
 }
 

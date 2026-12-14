@@ -24,14 +24,16 @@ export type {
     Manufacturer,
     ProductCustomFieldValues,
     ProductMetadata,
+    PriceDisplayRole,
     ProductPackaging,
     ProductProperty,
     ProductType,
     ReviewCount,
+    SalePriceStyle,
     VariantColor,
     VariantConfig,
 } from "./blueprint.js";
-export { DEFAULT_BLUEPRINT_CONFIG } from "./blueprint.js";
+export { DEFAULT_BLUEPRINT_CONFIG, PRICE_DISPLAY_ROLES } from "./blueprint.js";
 
 // Variant settings
 export type { VariantSettingLimit, VariantSettings } from "./variant-settings.js";

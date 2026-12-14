@@ -14,6 +14,7 @@ import type {
     ProductReview,
     PropertyGroup,
     PropertyOption,
+    SalePriceStyle,
     SalesChannel,
     SalesChannelFull,
     SalesChannelInput,
@@ -1515,6 +1516,8 @@ interface DirectProductInput {
     removedOptionIds?: string[];
     hasSalesPrice?: boolean;
     salePercentage?: number;
+    /** Missing in older blueprints: list price plus regulation price (previous behaviour) */
+    salePriceStyle?: SalePriceStyle;
     hasTieredPricing?: boolean;
     isTopseller?: boolean;
     isNew?: boolean;
@@ -1563,17 +1566,21 @@ function visibilityId(productId: string, salesChannelId: string): string {
 }
 
 /**
- * Base price. Sale items also get a list price and the lowest price of the last 30 days
- * (EU price indication), which lies between sale and list price.
+ * Base price. Sale items also get a list price. The "regulation-price" style adds the lowest
+ * price of the last 30 days (EU price indication, between sale and list price); the product
+ * box then shows "Previously" instead of the struck-through list price. The "list-price"
+ * style sends no regulation price, so the list price line shows.
+ * Re-runs send the whole price, so a style change removes the old regulation price.
  */
 function productPrice(p: DirectProductInput, currencyId: string): PricePayload {
     const price = linkedPrice(currencyId, p.price);
     if (!p.hasSalesPrice || !p.salePercentage) return price;
 
     const listPrice = roundPrice(p.price / (1 - p.salePercentage));
+    const withListPrice = { ...price, listPrice: linkedPrice(currencyId, listPrice) };
+    if (p.salePriceStyle === "list-price") return withListPrice;
     return {
-        ...price,
-        listPrice: linkedPrice(currencyId, listPrice),
+        ...withListPrice,
         regulationPrice: linkedPrice(currencyId, roundPrice((p.price + listPrice) / 2)),
     };
 }

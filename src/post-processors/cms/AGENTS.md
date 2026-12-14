@@ -21,7 +21,8 @@ Testing (testing-placeholder.ts)
 │   ├── Simple Product (link to product)
 │   ├── Variant Product (link to product)
 │   ├── Digital Product (link to product)
-│   └── Media Product (link to the Media Showcase product, 6.6+)
+│   ├── Media Product (link to the Media Showcase product, 6.6+)
+│   └── Price display (listing: one product per product box price line)
 └── Cookie settings (external link to /cookie/offcanvas)
 ```
 

@@ -70,6 +70,7 @@ describe("estimateHydrationCost", () => {
             "Property options",
             "CMS pages",
             "Prices",
+            "Packaging",
             "Manufacturers",
         ]);
     });
@@ -314,8 +315,65 @@ describe("estimateHydrationCost - text items per scope", () => {
             "Property options",
             "CMS pages",
             "Prices",
+            "Packaging",
             "Manufacturers",
         ]);
+    });
+
+    test("packaging scope makes one call with the simple products as candidates", () => {
+        const products = [
+            createTestProduct({ id: "s1" }),
+            createTestProduct({ id: "s2" }),
+            createTestProduct({ id: "v1", metadata: { isVariant: true } }),
+        ];
+        const estimate = estimateHydrationCost(
+            createInput({ scope: "packaging", blueprint: { categories: [], products } })
+        );
+
+        expect(estimate.text.items).toEqual([
+            { label: "Packaging", calls: 1, inputTokens: 350 + 2 * 15, outputTokens: 60 },
+        ]);
+        expect(estimate.images.count).toBe(0);
+    });
+
+    test("packaging scope caps the candidates at the AI call limit", () => {
+        const products = Array.from({ length: 130 }, (_, i) => createTestProduct({ id: `p-${i}` }));
+        const estimate = estimateHydrationCost(
+            createInput({ scope: "packaging", blueprint: { categories: [], products } })
+        );
+
+        expect(estimate.text.items[0]?.inputTokens).toBe(350 + 100 * 15);
+    });
+
+    test("packaging scope has no call when the store has enough packed products", () => {
+        const packaging = {
+            unitShortCode: "pc",
+            unitName: "Piece",
+            purchaseUnit: 6,
+            referenceUnit: 1,
+            packUnit: "Pack",
+            packUnitPlural: "Packs",
+        };
+        const products = [
+            createTestProduct({ id: "a", metadata: { packaging } }),
+            createTestProduct({ id: "b", metadata: { packaging } }),
+            createTestProduct({ id: "c" }),
+        ];
+
+        expect(labelsFor({ scope: "packaging", blueprint: { categories: [], products } })).toEqual(
+            []
+        );
+        // A full run counts the call anyway: the price pass before it may drop the packs
+        expect(labelsFor({ blueprint: { categories: [], products } })).toContain("Packaging");
+    });
+
+    test("packaging scope has no item without simple products", () => {
+        const products = [createTestProduct({ id: "v", metadata: { isVariant: true } })];
+        const estimate = estimateHydrationCost(
+            createInput({ scope: "packaging", blueprint: { categories: [], products } })
+        );
+
+        expect(estimate.text.items).toEqual([]);
     });
 
     test("names scope makes one call per 25 duplicate names", () => {

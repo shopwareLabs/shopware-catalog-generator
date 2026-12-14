@@ -29,6 +29,7 @@ import {
     uniqueById,
 } from "../utils/index.js";
 import { errorMessage, syncWithRetry } from "./processor-utils.js";
+import { applyVariantListing } from "./variant-listing.js";
 import {
     type ExistingVariants,
     isVariantPlanEmpty,
@@ -123,10 +124,16 @@ class VariantProcessorImpl implements PostProcessor {
         const counts: Record<VariantOutcome, number> = { processed: 0, skipped: 0, failed: 0 };
         const errors: string[] = [];
 
+        const listed: BlueprintProduct[] = [];
         for (const product of variantProducts) {
             const outcome = await this.processVariantProduct(context, product, maxVariants, errors);
             counts[outcome]++;
+            if (outcome !== "failed") listed.push(product);
         }
+
+        // After the variants exist: the "Variants from" role points at one of them
+        const listingError = await applyVariantListing(context, listed);
+        if (listingError) errors.push(listingError);
 
         return {
             name: this.name,

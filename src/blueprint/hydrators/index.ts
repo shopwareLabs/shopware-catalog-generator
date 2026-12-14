@@ -34,6 +34,14 @@ export {
 } from "./prices.js";
 export type { PriceHydrationResult, PriceRange } from "./prices.js";
 export {
+    applyPackAnswer,
+    countPackedProducts,
+    hydratePackaging,
+    MIN_PACKED_PRODUCTS,
+    PACKAGING_CANDIDATE_LIMIT,
+} from "./packaging.js";
+export type { PackagingHydrationResult } from "./packaging.js";
+export {
     buildRecolorPrompt,
     collectVariantImageTasks,
     countVariantImages,

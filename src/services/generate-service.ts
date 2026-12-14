@@ -20,6 +20,8 @@ import type { ShopwareConnection } from "./shopware-context.js";
 
 import {
     applyColorSystem,
+    applyPriceDisplay,
+    formatPriceDisplay,
     hasVariantOverrides,
     mergeSynonymPropertyGroups,
 } from "../blueprint/index.js";
@@ -661,10 +663,11 @@ async function loadValidatedBlueprint(
         out.push(`  Auto-fixed ${validation.fixesApplied} blueprint issue(s)`);
     }
 
-    // Blueprints from older runs and templates get the colour system before translation
-    // and upload (no AI: unknown shades are estimated)
+    // Blueprints from older runs and templates get the colour system and the price display
+    // roles before translation and upload (no AI: unknown shades are estimated)
     const cache = createCacheFromEnv();
     applyColorSystem(blueprint, cache.loadColorShades(salesChannelName));
+    out.push(...formatPriceDisplay(applyPriceDisplay(blueprint)));
     cache.saveHydratedBlueprint(salesChannelName, blueprint);
 
     out.push(...partialHydrationWarning(salesChannelName, blueprint, cache));

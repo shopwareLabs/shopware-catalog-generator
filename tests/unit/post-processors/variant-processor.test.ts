@@ -460,7 +460,81 @@ describe("VariantProcessor", () => {
                         payload: [{ id: "cs-old" }],
                     },
                 },
+                {
+                    variantListing: {
+                        entity: "product",
+                        action: "upsert",
+                        payload: [{ id: "p1", variantListingConfig: null }],
+                    },
+                },
             ]);
+        });
+
+        test("writes the listing config of the variant parent price role last", async () => {
+            const colorConfig: VariantConfig = {
+                group: "Color",
+                selectedOptions: ["Red", "Blue"],
+                priceModifiers: { Red: 1, Blue: 1.2 },
+            };
+            const metadata = createMockProductMetadata({
+                isVariant: true,
+                variantConfigs: [colorConfig],
+                priceDisplay: "variant-parent-price",
+            });
+            const blueprint = createTestBlueprint({
+                products: [createTestProduct({ id: "p1", name: "Product 1", metadata })],
+                propertyGroups: [
+                    {
+                        id: "pg-color",
+                        name: "Color",
+                        displayType: "color",
+                        options: [
+                            { id: "opt-red", name: "Red" },
+                            { id: "opt-blue", name: "Blue" },
+                        ],
+                    },
+                ],
+            });
+            const mockApi = createMockApiHelpers();
+            mockApi.mockPostResponse("search/product", {
+                data: [
+                    {
+                        id: "p1",
+                        children: [
+                            { id: "child-red", optionIds: ["opt-red"] },
+                            { id: "child-blue", optionIds: ["opt-blue"] },
+                        ],
+                        configuratorSettings: [
+                            { id: "cs-red", optionId: "opt-red" },
+                            { id: "cs-blue", optionId: "opt-blue" },
+                        ],
+                    },
+                ],
+            });
+            mockApi.mockSyncSuccess();
+            const { context } = createTestContext({
+                blueprint,
+                metadataMap: new Map([["p1", metadata]]),
+                dryRun: false,
+                mockApi,
+            });
+
+            const result = await VariantProcessor.process(context);
+
+            expect(result.errors).toHaveLength(0);
+            const bodies = mockApi.getCallsByEndpoint("_action/sync").map((c) => c.body);
+            expect(bodies.at(-1)).toEqual({
+                variantListing: {
+                    entity: "product",
+                    action: "upsert",
+                    payload: [
+                        {
+                            id: "p1",
+                            variantListingConfig: { displayParent: true, mainVariantId: null },
+                        },
+                    ],
+                },
+            });
         });
 
         test("processes multiple property groups with cartesian product", async () => {
@@ -1094,7 +1168,8 @@ describe("VariantProcessor", () => {
 
             expect(result.skipped).toBe(1);
             expect(result.processed).toBe(0);
-            expect(syncBodies(mockApi)).toHaveLength(0);
+            // Only the listing config (reset to the Shopware default), no variant writes
+            expect(syncBodies(mockApi).filter((b) => !b.includes("variantListing"))).toEqual([]);
         });
 
         test("uses the first three options when the selected options do not match", async () => {
@@ -1819,8 +1894,11 @@ describe("VariantProcessor", () => {
                 const result = await VariantProcessor.process(context);
 
                 expect(result.skipped).toBe(1);
-                expect(result.errors).toHaveLength(0);
-                expect(mockApi.getCallsByEndpoint("_action/sync")).toHaveLength(1);
+                // The failing group sync is not an error; the listing sync fails the same way
+                expect(result.errors.filter((e) => !e.includes("variant listing"))).toEqual([]);
+                expect(
+                    syncBodies(mockApi).filter((b) => !b.includes("variantListing"))
+                ).toHaveLength(1);
             });
         });
     });

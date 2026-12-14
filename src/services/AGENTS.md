@@ -83,7 +83,7 @@ which is the case for `IMAGE_PROVIDER=none`.
 before creating providers, and appends the actual token usage and cost to its output lines. Actual usage is
 only available for providers that implement `TextProvider.getUsage()` (currently OpenAI).
 
-`hydrateBlueprint` supports eight selective modes via the `only` option (`HYDRATE_ONLY_MODES`):
+`hydrateBlueprint` supports nine selective modes via the `only` option (`HYDRATE_ONLY_MODES`):
 
 - `"categories"` — re-hydrate category names/descriptions only
 - `"properties"` — re-hydrate product properties only (preserves product names)
@@ -93,6 +93,8 @@ only available for providers that implement `TextProvider.getUsage()` (currently
   `editImage`, otherwise returns a "Skipped" line). Records `hydrate:variant-images` in `generation.json`
 - `"prices"` — re-price products with AI price ranges and fix or drop their random pack units,
   keeps names. Records `hydrate:prices`
+- `"packaging"` — give a few fitting products a pack (at most one AI call, none when the store
+  has `MIN_PACKED_PRODUCTS`). Records `hydrate:packaging`
 - `"names"` — drop variant values from variant parent names and rename duplicate product names.
   Records `hydrate:names`
 - `"manufacturers"` — replace the placeholder brands with fictional brands for the store (one AI
@@ -140,6 +142,10 @@ const lines = await runProcessorsForSalesChannel("music", ["images", "reviews"],
 | `inspirationUrl` | `string`                  | -                 | Crawl this store before the blueprint (server)                |
 | `skipProcessors` | `boolean`                 | `false`           | Upload only, no post-processors (server)                      |
 | `hooks`          | `GenerateHooks`           | -                 | `onLine` / `onProgress` for live output (server process logs) |
+
+Before translation and upload, `runGenerate` applies the colour system and the price display
+roles (`applyPriceDisplay()`, no AI) to the loaded blueprint, so templates and older blueprints
+get them too. `blueprint hydrate` applies them in `finalizeHydratedBlueprint()`.
 
 Before the property groups are uploaded, `runGenerate` merges synonym property groups
 (`mergeSynonymPropertyGroups()` in `blueprint/property-synonyms.ts`, e.g. "Outlets" into

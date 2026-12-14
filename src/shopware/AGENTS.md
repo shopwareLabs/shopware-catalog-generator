@@ -102,12 +102,12 @@ await hydrator.hydrateEnvWithProducts(products, category, salesChannelName);
 
 Catalog fields added on top (all optional, old blueprints still upload):
 
-| Field                                                                   | Source                                  | Gate                                |
-| ----------------------------------------------------------------------- | --------------------------------------- | ----------------------------------- |
-| `price[].regulationPrice` (lowest previous price)                       | Midpoint between sale and list price    | none (6.4.10+)                      |
-| `unitId`, `purchaseUnit`, `referenceUnit`, `packUnit`, `packUnitPlural` | `metadata.packaging` (~15% of products) | none (6.0+)                         |
-| `customFields` (`cg_*`)                                                 | `metadata.customFields`                 | none, skipped if set creation fails |
-| `ogTitle`, `ogDescription`                                              | `metaTitle ?? name`, `metaDescription`  | `productOpenGraph` (6.7.10)         |
+| Field                                                                   | Source                                                                                        | Gate                                |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `price[].regulationPrice` (lowest previous price)                       | Midpoint between sale and list price, only for `salePriceStyle` `regulation-price` (or unset) | none (6.4.10+)                      |
+| `unitId`, `purchaseUnit`, `referenceUnit`, `packUnit`, `packUnitPlural` | `metadata.packaging` (~15% of products)                                                       | none (6.0+)                         |
+| `customFields` (`cg_*`)                                                 | `metadata.customFields`                                                                       | none, skipped if set creation fails |
+| `ogTitle`, `ogDescription`                                              | `metaTitle ?? name`, `metaDescription`                                                        | `productOpenGraph` (6.7.10)         |
 
 - Products without `metadata.packaging` are sent with the unit fields set to `null`, so pack
   units from earlier runs are removed (the price hydration can drop a pack).
