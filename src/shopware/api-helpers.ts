@@ -18,7 +18,11 @@ import {
     chunkArray,
     generateAccessKey as generateAccessKeyUtil,
     logger,
+    retryOnConnectionError,
 } from "../utils/index.js";
+
+/** POST endpoints that are safe to send again after a connection error (reads and sync upserts/deletes) */
+const REPEATABLE_POST_PREFIXES = ["search/", "search-ids/", "_action/sync"];
 
 /** Shopware filter structure */
 export interface ShopwareFilter {
@@ -450,16 +454,13 @@ export class ShopwareApiHelpers implements ShopwareApi {
      * Make a POST request to the API
      */
     async post<T = unknown>(endpoint: string, body?: unknown): Promise<T> {
-        const authHeaders = await this.getAuthHeadersAsync();
-        const response = await fetch(`${this.baseURL}/api/${endpoint}`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                Accept: "application/json",
-                ...authHeaders,
-            },
-            body: body ? JSON.stringify(body) : undefined,
-        });
+        const response = await this.send(
+            "POST",
+            endpoint,
+            { "Content-Type": "application/json", Accept: "application/json" },
+            body ? JSON.stringify(body) : undefined,
+            REPEATABLE_POST_PREFIXES.some((prefix) => endpoint.startsWith(prefix))
+        );
 
         if (!response.ok) {
             const text = await response.text();
@@ -477,15 +478,7 @@ export class ShopwareApiHelpers implements ShopwareApi {
      * Make a POST request with raw body (for file uploads)
      */
     async postRaw(endpoint: string, body: Buffer, headers: Record<string, string>): Promise<void> {
-        const authHeaders = await this.getAuthHeadersAsync();
-        const response = await fetch(`${this.baseURL}/api/${endpoint}`, {
-            method: "POST",
-            headers: {
-                ...headers,
-                ...authHeaders,
-            },
-            body,
-        });
+        const response = await this.send("POST", endpoint, headers, body, false);
 
         if (!response.ok) {
             const text = await response.text();
@@ -497,14 +490,7 @@ export class ShopwareApiHelpers implements ShopwareApi {
      * Make a GET request to the API
      */
     async get<T = unknown>(endpoint: string): Promise<T> {
-        const authHeaders = await this.getAuthHeadersAsync();
-        const response = await fetch(`${this.baseURL}/api/${endpoint}`, {
-            method: "GET",
-            headers: {
-                Accept: "application/json",
-                ...authHeaders,
-            },
-        });
+        const response = await this.send("GET", endpoint, { Accept: "application/json" });
 
         if (!response.ok) {
             const text = await response.text();
@@ -518,11 +504,7 @@ export class ShopwareApiHelpers implements ShopwareApi {
      * Make a DELETE request to the API
      */
     async httpDelete(endpoint: string): Promise<void> {
-        const authHeaders = await this.getAuthHeadersAsync();
-        const response = await fetch(`${this.baseURL}/api/${endpoint}`, {
-            method: "DELETE",
-            headers: authHeaders,
-        });
+        const response = await this.send("DELETE", endpoint, {});
 
         if (!response.ok && response.status !== 204) {
             const text = await response.text();
@@ -534,16 +516,12 @@ export class ShopwareApiHelpers implements ShopwareApi {
      * Make a PATCH request to the API
      */
     async patch<T = unknown>(endpoint: string, body?: unknown): Promise<T> {
-        const authHeaders = await this.getAuthHeadersAsync();
-        const response = await fetch(`${this.baseURL}/api/${endpoint}`, {
-            method: "PATCH",
-            headers: {
-                "Content-Type": "application/json",
-                Accept: "application/json",
-                ...authHeaders,
-            },
-            body: body ? JSON.stringify(body) : undefined,
-        });
+        const response = await this.send(
+            "PATCH",
+            endpoint,
+            { "Content-Type": "application/json", Accept: "application/json" },
+            body ? JSON.stringify(body) : undefined
+        );
 
         if (!response.ok) {
             const text = await response.text();
@@ -555,6 +533,28 @@ export class ShopwareApiHelpers implements ShopwareApi {
             return (await response.json()) as T;
         }
         return (await response.text()) as T;
+    }
+
+    /**
+     * Send a request with the session token. Repeatable requests are sent again when
+     * the connection is reset or refused before a response arrives (e.g. a keep-alive
+     * socket the server already closed). Each attempt reads the token again.
+     */
+    private async send(
+        method: "GET" | "POST" | "PATCH" | "DELETE",
+        endpoint: string,
+        headers: Record<string, string>,
+        body?: string | Buffer,
+        repeatable = true
+    ): Promise<Response> {
+        const attempt = async (): Promise<Response> =>
+            fetch(`${this.baseURL}/api/${endpoint}`, {
+                method,
+                headers: { ...headers, ...(await this.getAuthHeadersAsync()) },
+                body,
+            });
+        if (!repeatable) return attempt();
+        return retryOnConnectionError(attempt, `${method} ${endpoint}`);
     }
 
     /**

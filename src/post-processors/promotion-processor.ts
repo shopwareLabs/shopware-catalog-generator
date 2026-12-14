@@ -57,7 +57,15 @@ class PromotionProcessorImpl implements PostProcessor {
             return { name: this.name, processed: 0, skipped: 0, errors, durationMs: 0 };
         }
 
-        const existingByCode = await this.findExistingPromotionsByCode(context);
+        let existingByCode: Map<string, string>;
+        try {
+            const existing = await this.findExistingPromotions(context);
+            existingByCode = new Map(existing.map((p) => [p.code, p.id]));
+        } catch (error) {
+            // Without the lookup every code looks new and Shopware rejects the duplicates
+            errors.push(`Could not look up existing promotions: ${errorMessage(error)}`);
+            return { name: this.name, processed: 0, skipped: 0, errors, durationMs: 0 };
+        }
 
         for (const promo of PROMOTIONS) {
             const existingId = existingByCode.get(promo.code);
@@ -122,19 +130,12 @@ class PromotionProcessorImpl implements PostProcessor {
         }
 
         try {
-            const codes = PROMOTIONS.map((p) => p.code);
-            const promotions = await context.api.searchEntities<{ id: string; code: string }>(
-                "promotion",
-                [{ type: "equalsAny", field: "code", value: codes }],
-                { includes: { promotion: ["id", "code"] }, limit: 50 }
-            );
-
-            if (promotions.length === 0) {
+            const promotionIds = (await this.findExistingPromotions(context)).map((p) => p.id);
+            if (promotionIds.length === 0) {
                 logger.info("    No demo promotions found", { cli: true });
                 return { name: this.name, deleted: 0, errors: [], durationMs: 0 };
             }
 
-            const promotionIds = promotions.map((p) => p.id);
             await context.api.deleteEntities("promotion", promotionIds);
             deleted = promotionIds.length;
             logger.info(`    Deleted ${deleted} promotions`, { cli: true });
@@ -207,23 +208,16 @@ class PromotionProcessorImpl implements PostProcessor {
         };
     }
 
-    /** Returns a map of promotion code → promotion ID for all known promo codes. */
-    private async findExistingPromotionsByCode(
+    /** Promotions with one of the demo codes. Throws when the search fails. */
+    private async findExistingPromotions(
         context: PostProcessorContext
-    ): Promise<Map<string, string>> {
-        if (!context.api) return new Map();
-
-        try {
-            const codes = PROMOTIONS.map((p) => p.code);
-            const promotions = await context.api.searchEntities<{ id: string; code: string }>(
-                "promotion",
-                [{ type: "equalsAny", field: "code", value: codes }],
-                { includes: { promotion: ["id", "code"] }, limit: 50 }
-            );
-            return new Map(promotions.map((p) => [p.code, p.id]));
-        } catch {
-            return new Map();
-        }
+    ): Promise<Array<{ id: string; code: string }>> {
+        const codes = PROMOTIONS.map((p) => p.code);
+        return context.api.searchEntities<{ id: string; code: string }>(
+            "promotion",
+            [{ type: "equalsAny", field: "code", value: codes }],
+            { includes: { promotion: ["id", "code"] }, limit: 50 }
+        );
     }
 
     /** Add a SalesChannel association to an existing promotion (idempotent). */

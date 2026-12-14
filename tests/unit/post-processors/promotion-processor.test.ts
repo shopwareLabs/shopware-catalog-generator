@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import { PROMOTIONS } from "../../../src/fixtures/promotions.js";
 import { PromotionProcessor } from "../../../src/post-processors/promotion-processor.js";
@@ -211,6 +211,18 @@ describe("PromotionProcessor", () => {
 
             expect(result.errors.length).toBeGreaterThan(0);
             expect(result.errors[0]).toContain("API error");
+        });
+
+        test("creates nothing when the lookup of existing promotions fails", async () => {
+            const { context, mockApi } = createTestContext();
+            spyOn(mockApi, "searchEntities").mockRejectedValue(new Error("ECONNRESET"));
+
+            const result = await PromotionProcessor.process(context);
+
+            // Creating without the lookup fails on Shopware's unique code check
+            expect(result.processed).toBe(0);
+            expect(result.errors).toEqual(["Could not look up existing promotions: ECONNRESET"]);
+            expect(mockApi.getCalls()).toHaveLength(0);
         });
 
         test("dry run makes no API calls", async () => {
