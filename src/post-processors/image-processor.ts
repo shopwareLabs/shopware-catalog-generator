@@ -542,14 +542,18 @@ async function uploadCategoryBanner(
 
 /** Media already linked to a product, with whether its file exists */
 interface LinkedProductMedia {
+    productId: string;
     productMediaId: string;
     mediaId: string;
     position: number;
     hasFile: boolean;
+    /** The product's social sharing image (`openGraphMediaId`, Shopware 6.7.10+) */
+    isOpenGraphImage: boolean;
 }
 
 interface ProductMediaSearchResponse {
     data?: Array<{
+        openGraphMediaId?: string | null;
         media?: Array<{
             id?: string;
             mediaId?: string;
@@ -573,12 +577,15 @@ async function findLinkedProductMedia(
         associations: { media: { associations: { media: {} } } },
     });
     const data = (await response.json()) as ProductMediaSearchResponse;
-    return (data.data?.[0]?.media ?? []).map((pm, index) => ({
+    const product = data.data?.[0];
+    return (product?.media ?? []).map((pm, index) => ({
+        productId,
         productMediaId: pm.id ?? "",
         mediaId: pm.mediaId ?? "",
         position: pm.position ?? index,
         // Without the media association the file state is unknown: assume it exists
         hasFile: pm.media ? (pm.media.hasFile ?? Boolean(pm.media.path)) : true,
+        isOpenGraphImage: Boolean(pm.mediaId) && pm.mediaId === product?.openGraphMediaId,
     }));
 }
 
@@ -619,8 +626,10 @@ async function reuploadMissingFiles(
 
 /**
  * A file-less media could not take its file name because another media owns it
- * (left over from an earlier run). Point the product link at that media and delete
- * the empty one; otherwise every run fails on the same upload again.
+ * (left over from an earlier run). Point the product link (and the social sharing
+ * image, if it used the empty media) at that media and delete the empty one;
+ * otherwise every run fails on the same upload again. Deleting the media clears
+ * `openGraphMediaId` (ON DELETE SET NULL), so it has to move first.
  */
 async function relinkToFileNameOwner(
     context: PostProcessorContext,
@@ -643,6 +652,13 @@ async function relinkToFileNameOwner(
             action: "upsert",
             payload: [{ id: link.productMediaId, mediaId: ownerId }],
         },
+        ...(link.isOpenGraphImage && {
+            relinkOpenGraphImage: {
+                entity: "product",
+                action: "upsert",
+                payload: [{ id: link.productId, openGraphMediaId: ownerId }],
+            },
+        }),
     });
     if (!relink.ok) {
         throw new Error(relink.errorText ?? `Failed to relink product media: ${relink.status}`);

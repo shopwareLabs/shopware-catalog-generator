@@ -83,4 +83,26 @@ describe("uploadImageWithRetry", () => {
         expect(await response.text()).toContain("MEDIA_DUPLICATED_FILE_NAME");
         expect(context.api.postRaw).toHaveBeenCalledTimes(1);
     });
+
+    test("retries a rate-limited upload (429)", async () => {
+        let calls = 0;
+        const postRaw = mock(async () => {
+            calls++;
+            if (calls === 1) {
+                throw new ShopwareApiError("API POST upload failed: 429 - Too Many Requests", 429);
+            }
+        });
+        const context = uploadContext(postRaw);
+
+        const response = await uploadImageWithRetry(
+            context,
+            "m",
+            "lamp-front",
+            Buffer.from("x"),
+            WEBP
+        );
+
+        expect(response.status).toBe(204);
+        expect(context.api.postRaw).toHaveBeenCalledTimes(2);
+    }, 10_000);
 });

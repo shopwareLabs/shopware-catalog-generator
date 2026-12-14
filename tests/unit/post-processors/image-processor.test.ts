@@ -267,7 +267,9 @@ describe("ImageProcessor", () => {
         });
 
         /** "Desk Lamp" with a linked lifestyle media that has no file */
-        function brokenProductContext(): ReturnType<typeof createTestContext> {
+        function brokenProductContext(
+            openGraphMediaId: string | null = "m-ok"
+        ): ReturnType<typeof createTestContext> {
             const views = [
                 { view: "front" as const, prompt: "a" },
                 { view: "lifestyle" as const, prompt: "b" },
@@ -291,6 +293,7 @@ describe("ImageProcessor", () => {
                 data: [
                     {
                         id: "p-broken",
+                        openGraphMediaId,
                         media: [
                             { id: "pm-ok", mediaId: "m-ok", position: 0, media: { hasFile: true } },
                             {
@@ -324,6 +327,30 @@ describe("ImageProcessor", () => {
             const syncs = mockApi.getCallsByEndpoint("_action/sync");
             expect(JSON.stringify(syncs[0]?.body)).toContain(
                 '"payload":[{"id":"pm-empty","mediaId":"m-owner"}]'
+            );
+            expect(JSON.stringify(syncs[1]?.body)).toContain(
+                '"entity":"media","action":"delete","payload":[{"id":"m-empty"}]'
+            );
+            // The social sharing image uses another media: leave it alone
+            expect(JSON.stringify(syncs[0]?.body)).not.toContain("openGraphMediaId");
+        });
+
+        test("moves the social sharing image off the empty media before deleting it", async () => {
+            const { context, mockApi } = brokenProductContext("m-empty");
+            spyOn(mockApi, "postRaw").mockRejectedValue(
+                new ShopwareApiError(
+                    'API POST _action/media/m-empty/upload failed: 400 - {"errors":[{"code":"CONTENT__MEDIA_DUPLICATED_FILE_NAME"}]}',
+                    400
+                )
+            );
+            mockApi.mockSearchResponse("media", [{ id: "m-owner" }]);
+
+            const result = await ImageProcessor.process(context);
+
+            expect(result.errors).toEqual([]);
+            const syncs = mockApi.getCallsByEndpoint("_action/sync");
+            expect(JSON.stringify(syncs[0]?.body)).toContain(
+                '"entity":"product","action":"upsert","payload":[{"id":"p-broken","openGraphMediaId":"m-owner"}]'
             );
             expect(JSON.stringify(syncs[1]?.body)).toContain(
                 '"entity":"media","action":"delete","payload":[{"id":"m-empty"}]'
