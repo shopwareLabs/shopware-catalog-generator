@@ -21,6 +21,7 @@ blueprint/
 ├── cost-estimator.ts     # Hydration + translation cost forecast (no AI): tokens, images, USD
 ├── color-system.ts       # Colour system (no AI): normalise shades, "Color" + "Color family" groups
 ├── property-synonyms.ts  # Merge synonym property groups before upload, find single-option groups (no AI)
+├── price-display.ts      # applyPriceDisplay: one product per product box price line, sale style split (no AI)
 ├── index.ts              # Re-exports
 └── hydrators/            # Specialized hydration modules
     ├── category.ts       # Category names/descriptions via AI
@@ -32,6 +33,7 @@ blueprint/
     ├── color-shades.ts   # hydrateColorShades: AI hex + family for unknown shade names (store context)
     ├── translation.ts    # translateCatalog: native-sounding translation per locale, reuses unchanged entries by source hash
     ├── prices.ts         # hydratePrices: AI price range per product, seeded roll, fixes random pack units
+    ├── packaging.ts      # hydratePackaging: packs for fitting products until MIN_PACKED_PRODUCTS (one AI call)
     ├── names.ts          # hydrateProductNames: variant values out of parent names, unique names
     ├── manufacturers.ts  # hydrateManufacturers: fictional brands per top-level category (one AI call)
     └── index.ts          # Re-exports
@@ -110,6 +112,10 @@ Supports selective re-hydration modes:
   The AI gives a price range per product (one call per 100 products), `rollPrice()` picks a shop
   price inside it (log-uniform, seeded by product ID, x.99 endings). The same call swaps or drops
   the random pack unit of packed products (`resolvePackaging()`, null = sold one by one). Full hydration runs it too
+- `packaging` — `hydratePackagingOnly()` via `hydratePackaging()` (`hydrators/packaging.ts`): when
+  fewer than `MIN_PACKED_PRODUCTS` simple products have a pack, one AI call picks products shops
+  sell in a `PACKAGING_OPTIONS` pack and returns a price range for the whole pack. Full hydration
+  runs it after the price pass
 - `names` — `hydrateNamesOnly()` via `hydrateProductNames()` (`hydrators/names.ts`):
   `stripVariantValues()` drops variant values from variant parent names (no AI), then every
   product whose name is taken (`productNameKey()`: case, spaces and punctuation ignored) gets a

@@ -131,6 +131,31 @@ describe("TestingProcessor", () => {
             expect(cookieCategoryPayload?.linkNewTab).toBe(false);
         });
 
+        test("creates the Price display listing under Products with the role products", async () => {
+            const mockApi = createMockApiHelpers();
+            mockApi.mockPostResponse("search/sales-channel", {
+                data: [{ id: "sc-123", navigationCategoryId: "root-cat-id" }],
+            });
+            mockApi.mockSearchResponse("product", [{ id: "ref" }]);
+            const blueprint = createTestBlueprint({
+                products: [
+                    createTestProduct({ id: "ref", metadata: { priceDisplay: "reference-price" } }),
+                ],
+            });
+
+            const { context } = createTestContext({ mockApi, blueprint });
+            const result = await TestingProcessor.process(context);
+
+            const priceDisplaySyncs = mockApi
+                .getCallsByEndpoint("_action/sync")
+                .map((c) => JSON.stringify(c.body))
+                .filter((body) => body.includes("priceDisplayCategory"));
+            expect(priceDisplaySyncs).toHaveLength(1);
+            expect(priceDisplaySyncs[0]).toContain('"name":"Price display"');
+            expect(priceDisplaySyncs[0]).toContain('"products":[{"id":"ref"}]');
+            expect(result.errors.some((e) => e.includes("Price display"))).toBe(false);
+        });
+
         test("reports errors when CMS landing pages are missing", async () => {
             const mockApi = createMockApiHelpers();
             mockApi.mockPostResponse("search/sales-channel", {
@@ -599,6 +624,7 @@ describe("TestingProcessor (characterization)", () => {
                 ["sub", "Images", "cms-id"],
                 ["sub", "Text", "cms-id"],
                 ["byId", "cms-id", "CMS"],
+                ["sub", "Price display", "products-id"],
                 ["sub", "Media Product", "products-id"],
                 ["sub", "Digital Product", "products-id"],
                 ["sub", "Variant Product", "products-id"],
@@ -609,7 +635,7 @@ describe("TestingProcessor (characterization)", () => {
             expect(landingPages).toEqual(["Testing Overview", "CMS Element Showcase"]);
             expect(result).toEqual({
                 name: "cms-testing",
-                deleted: 14,
+                deleted: 15,
                 errors: ["lp Testing Overview", "lp CMS Element Showcase"],
                 durationMs: 0,
             });

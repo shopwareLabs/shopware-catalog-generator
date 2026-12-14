@@ -31,6 +31,7 @@ import {
     hydrateBrandColors,
     hydrateCategories,
     hydrateManufacturers,
+    hydratePackaging,
     hydratePrices,
     hydrateProductNames,
     ProductHydrator,
@@ -144,9 +145,15 @@ export class BlueprintHydrator {
             { categories, products: hydratedProducts },
             storeContext
         );
-        const { products: named } = await hydrateProductNames(
+        // The price pass drops packs that do not fit; make sure a few products keep one
+        const { products: packed } = await hydratePackaging(
             this.textProvider,
             { categories, products: priced },
+            storeContext
+        );
+        const { products: named } = await hydrateProductNames(
+            this.textProvider,
+            { categories, products: packed },
             storeContext
         );
         const { products } = await hydrateManufacturers(
@@ -283,6 +290,26 @@ export class BlueprintHydrator {
             `  Prices updated for ${priced}/${products.length} products, ${repacked} packs changed`,
             { cli: true }
         );
+        return { ...existingBlueprint, products, hydratedAt: new Date().toISOString() };
+    }
+
+    /**
+     * Give fitting products a pack (with a price for the pack) until the store has
+     * MIN_PACKED_PRODUCTS packed products. At most one AI call, none when there are enough.
+     */
+    async hydratePackagingOnly(existingBlueprint: HydratedBlueprint): Promise<HydratedBlueprint> {
+        const { products, packed, asked } = await hydratePackaging(
+            this.textProvider,
+            existingBlueprint,
+            {
+                name: existingBlueprint.salesChannel.name,
+                description: existingBlueprint.salesChannel.description,
+            }
+        );
+        const message = asked
+            ? `  Packaging: ${packed} products now sold in packs`
+            : `  Packaging: enough packed products already, no AI call`;
+        logger.info(message, { cli: true });
         return { ...existingBlueprint, products, hydratedAt: new Date().toISOString() };
     }
 

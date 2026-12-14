@@ -13,6 +13,7 @@ export type HydrationScope =
     | "variants"
     | "variant-images"
     | "prices"
+    | "packaging"
     | "names"
     | "manufacturers";
 

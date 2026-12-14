@@ -213,3 +213,15 @@ Errors are logged as warnings, never thrown.
 5. Commit and push to the repository
 
 Templates are automatically available after the next `git pull`.
+
+## Updating Templates for New Blueprint Fields
+
+`generate` fills fields that need no AI on load (colour system, price display roles), so
+existing templates keep working. Fields that need AI must be added to the templates once:
+
+1. Copy the store to a temporary cache: `CACHE_DIR=<tmp>` with `sales-channels/<name>/`
+2. Run the selective pass, e.g. `bun run blueprint hydrate --name=<name> --only=packaging`
+   (packs for the reference price line; no AI call when the store has enough)
+3. Lane test with `./test-e2e-lanes.sh --reuse=<name> --skip-hydrate`, then
+   `bun run template metadata --name=<name> --e2e=e2e-results/<timestamp>`
+4. Copy the store back to the template repository and commit

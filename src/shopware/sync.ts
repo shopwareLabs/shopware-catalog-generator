@@ -19,6 +19,7 @@ import type {
     ProductType,
     PropertyGroup,
     PropertyOption,
+    SalePriceStyle,
     SalesChannelFull,
 } from "../types/index.js";
 import type { ExistingProperty } from "../utils/index.js";
@@ -545,6 +546,7 @@ interface ProductToCreate {
     categoryIds?: string[];
     hasSalesPrice?: boolean;
     salePercentage?: number;
+    salePriceStyle?: SalePriceStyle;
     hasTieredPricing?: boolean;
     isTopseller: boolean;
     isNew: boolean;
@@ -600,6 +602,7 @@ function toProductToCreate(p: HydratedProduct, lookups: ProductLookups): Product
         ...(removedOptionIds.length > 0 && { removedOptionIds }),
         hasSalesPrice: metadata.hasSalesPrice,
         salePercentage: metadata.salePercentage,
+        salePriceStyle: metadata.salePriceStyle,
         hasTieredPricing: metadata.hasTieredPricing,
         isTopseller: metadata.isTopseller,
         isNew: metadata.isNew,

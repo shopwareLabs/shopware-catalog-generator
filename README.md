@@ -307,6 +307,7 @@ images stay valid):
 
 ```bash
 bun run blueprint hydrate --name=music --only=prices         # realistic prices and pack units
+bun run blueprint hydrate --name=music --only=packaging      # a few products in fitting packs
 bun run blueprint hydrate --name=music --only=names          # unique product names
 bun run blueprint hydrate --name=music --only=manufacturers  # fictional brands for the store
 bun run blueprint hydrate --name=music --only=variants --variant-colors=6

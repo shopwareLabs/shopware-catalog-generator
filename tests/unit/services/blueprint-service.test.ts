@@ -281,6 +281,62 @@ describe("hydrateBlueprint and estimateBlueprintCost", () => {
         expect(after?.products.map((p) => p.name)).toEqual(["Earplugs", "Headset"]);
     });
 
+    test("--only=packaging packs a product and gives it the reference price role", async () => {
+        const blueprint = createTestBlueprint({
+            products: [
+                createTestProduct({ id: "a", name: "Wool Socks", price: 5 }),
+                createTestProduct({ id: "b", name: "Jacket", price: 90 }),
+            ],
+        });
+        cache.saveBlueprint("test-store", blueprint);
+        cache.saveHydratedBlueprint("test-store", blueprint);
+        text.setResponse("ProductPacks", {
+            packs: [{ index: 1, pack: "Pair (2 Piece)", min: 10, max: 14 }],
+        });
+
+        const lines = await hydrateBlueprint("test-store", { only: "packaging" }, deps());
+
+        const after = cache.loadHydratedBlueprint("test-store");
+        const socks = after?.products.find((p) => p.id === "a");
+        expect(lines).toContain("  Mode: packaging");
+        expect(text.getCalls().map((c) => c.schemaName)).toEqual(["ProductPacks"]);
+        expect(socks?.name).toBe("Wool Socks");
+        expect(socks?.metadata.packaging?.packUnit).toBe("Pair");
+        expect(socks?.metadata.priceDisplay).toBe("reference-price");
+        expect(cache.loadGenerationLog("test-store")?.steps["hydrate:packaging"]).toBeDefined();
+    });
+
+    test("--only=packaging makes no AI call when enough products are packed", async () => {
+        const packaging = {
+            unitShortCode: "pc",
+            unitName: "Piece",
+            purchaseUnit: 6,
+            referenceUnit: 1,
+            packUnit: "Pack",
+            packUnitPlural: "Packs",
+        };
+        const blueprint = createTestBlueprint({
+            products: [
+                createTestProduct({ id: "a", metadata: { packaging } }),
+                createTestProduct({ id: "b", metadata: { packaging } }),
+            ],
+        });
+        cache.saveBlueprint("test-store", blueprint);
+        cache.saveHydratedBlueprint("test-store", blueprint);
+
+        await hydrateBlueprint("test-store", { only: "packaging" }, deps());
+
+        expect(text.callCount).toBe(0);
+    });
+
+    test("--only=packaging needs a hydrated blueprint", async () => {
+        saveBlueprints(false);
+        const lines = await hydrateBlueprint("test-store", { only: "packaging" }, deps());
+
+        expect(lines[0]).toStartWith("Error: --only=packaging needs a hydrated blueprint");
+        expect(text.callCount).toBe(0);
+    });
+
     test("--only=variant-images does nothing when images are disabled", async () => {
         saveBlueprints(true);
         const lines = await hydrateBlueprint("test-store", { only: "variant-images" }, deps());

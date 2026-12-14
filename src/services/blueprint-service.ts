@@ -27,12 +27,14 @@ import {
     BlueprintHydrator,
     blueprintVariantSettings,
     collectShadeNames,
+    applyPriceDisplay,
     buildCmsImageSpecs,
     buildThemeImageSpecs,
     countCmsTextWork,
     estimateHydrationCost,
     flattenCategories,
     formatCostEstimate,
+    formatPriceDisplay,
     formatVariantSettings,
     generateCmsBlueprint,
     hydrateCmsBlueprint,
@@ -124,6 +126,7 @@ export const HYDRATE_ONLY_MODES = [
     "variants",
     "variant-images",
     "prices",
+    "packaging",
     "names",
     "manufacturers",
 ] as const;
@@ -135,6 +138,7 @@ const NEEDS_HYDRATED: readonly HydrateOnly[] = [
     "variants",
     "variant-images",
     "prices",
+    "packaging",
     "names",
     "manufacturers",
 ];
@@ -415,7 +419,7 @@ export async function hydrateBlueprint(
         return [
             `Error: Hydrated blueprint already exists for "${salesChannelName}". ` +
                 `Re-hydrating will change product names and trigger image regeneration. ` +
-                `Use --only=categories, --only=properties, --only=variants, --only=prices, --only=names, --only=manufacturers, or --rehydrate.`,
+                `Use --only=categories, --only=properties, --only=variants, --only=prices, --only=packaging, --only=names, --only=manufacturers, or --rehydrate.`,
         ];
     }
     const plan = planHydration(salesChannelName, options, cache);
@@ -543,6 +547,8 @@ function hydrateSelectivePass(
             return hydrator.hydrateCategoriesOnly(hydrated);
         case "prices":
             return hydrator.hydratePricesOnly(hydrated);
+        case "packaging":
+            return hydrator.hydratePackagingOnly(hydrated);
         case "names":
             return hydrator.hydrateNamesOnly(hydrated);
         case "manufacturers":
@@ -705,6 +711,10 @@ export async function finalizeHydratedBlueprint(
         blueprint,
         existingProperties
     );
+    // After the property groups: the variant configs decide the variant price roles
+    for (const line of formatPriceDisplay(applyPriceDisplay(blueprint))) {
+        logger.info(line, { cli: true });
+    }
     if (!options.variantImages || !imagesEnabled(providers.image)) return;
     await hydrateVariantImages(providers.image, cache, salesChannelName, blueprint);
 }

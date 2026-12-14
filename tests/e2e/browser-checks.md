@@ -53,6 +53,17 @@ browser_snapshot
 - Reviews displayed (if generated)
 - Manufacturer info (if generated)
 
+### 3b. Check the Price Display Page
+
+Open Testing > Products > Price display. Every product box price line shows on one page:
+
+- Content and reference price ("6 Piece ($1.56 / 1 Piece)")
+- Struck-through list price with "x% saved"
+- "Previously" line with a percentage (no struck-through price)
+- "From" price of a product with quantity tiers
+- "From" price of a variant product shown as the main product ("Details" button)
+- "Variants from" line of a listed variant with a cheaper sibling
+
 ### 4. Check Product Images
 
 If image processor ran:
