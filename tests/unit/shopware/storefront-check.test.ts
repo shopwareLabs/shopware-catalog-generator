@@ -4,6 +4,7 @@ import {
     checkStorefrontUrl,
     collectDomainUrls,
     describeStorefrontFailure,
+    getSalesChannelDomainUrls,
     verifyStorefrontDomains,
 } from "../../../src/shopware/storefront-check.js";
 
@@ -151,5 +152,45 @@ describe("verifyStorefrontDomains", () => {
 
         await verifyStorefrontDomains(["http://a", "http://b"], { fetchFn });
         expect(order).toEqual(["start http://a", "end http://a", "start http://b", "end http://b"]);
+    });
+});
+
+describe("getSalesChannelDomainUrls", () => {
+    test("searches the domains of the SalesChannel and returns their URLs", async () => {
+        const calls: { entity: string; filters: unknown }[] = [];
+        const api = {
+            searchEntities: async <T>(entity: string, filters: unknown = []): Promise<T[]> => {
+                calls.push({ entity, filters });
+                const rows: unknown[] = [
+                    { url: "https://music.trunk.localhost:8443" },
+                    { url: null },
+                    { url: "https://music-de.trunk.localhost:8443" },
+                ];
+                return rows as T[];
+            },
+        };
+
+        const urls = await getSalesChannelDomainUrls(api, "sc-1");
+
+        expect(urls).toEqual([
+            "https://music.trunk.localhost:8443",
+            "https://music-de.trunk.localhost:8443",
+        ]);
+        expect(calls).toEqual([
+            {
+                entity: "sales-channel-domain",
+                filters: [{ type: "equals", field: "salesChannelId", value: "sc-1" }],
+            },
+        ]);
+    });
+
+    test("returns an empty list when the search fails", async () => {
+        const api = {
+            searchEntities: async <T>(): Promise<T[]> => {
+                throw new Error("API POST search/sales-channel-domain failed: 500");
+            },
+        };
+
+        expect(await getSalesChannelDomainUrls(api, "sc-1")).toEqual([]);
     });
 });

@@ -2,8 +2,12 @@
  * Storefront domain checks - request every SalesChannel domain and expect HTTP 200.
  *
  * Pure functions with an injectable fetch so the logic is unit-testable without a shop.
- * Used by the E2E verifier (tests/e2e/verify.ts).
+ * Used by the E2E verifier (tests/e2e/verify.ts) and the generate summary.
  */
+
+import type { ShopwareApi } from "./api-helpers.js";
+
+import { logger } from "../utils/index.js";
 
 export interface StorefrontDomainCheck {
     url: string;
@@ -31,6 +35,27 @@ export function collectDomainUrls(domains: ReadonlyArray<{ url?: string | null }
     return domains
         .map((domain) => domain.url)
         .filter((url): url is string => typeof url === "string" && url.length > 0);
+}
+
+/**
+ * Storefront URLs of a SalesChannel as Shopware has them (one per domain).
+ * Returns an empty list when the domains cannot be read, so a summary never fails on it.
+ */
+export async function getSalesChannelDomainUrls(
+    api: Pick<ShopwareApi, "searchEntities">,
+    salesChannelId: string
+): Promise<string[]> {
+    try {
+        const domains = await api.searchEntities<{ url?: string | null }>(
+            "sales-channel-domain",
+            [{ type: "equals", field: "salesChannelId", value: salesChannelId }],
+            { limit: 25, includes: { sales_channel_domain: ["url"] } }
+        );
+        return collectDomainUrls(domains);
+    } catch (error) {
+        logger.warn("Could not read SalesChannel domains", { data: error });
+        return [];
+    }
 }
 
 /** Request a single storefront URL and report its status without throwing */

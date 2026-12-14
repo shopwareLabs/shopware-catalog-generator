@@ -65,6 +65,7 @@ export {
     checkStorefrontUrl,
     collectDomainUrls,
     describeStorefrontFailure,
+    getSalesChannelDomainUrls,
     type StorefrontCheckOptions,
     type StorefrontDomainCheck,
     type StorefrontVerification,

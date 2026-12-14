@@ -10,6 +10,7 @@ import { createCacheFromEnv } from "../../../src/cache.js";
 import {
     formatProcessorErrorLine,
     formatProductSyncErrorLine,
+    formatStorefrontLine,
     runGenerate,
 } from "../../../src/services/generate-service.js";
 import {
@@ -59,6 +60,23 @@ describe("formatProductSyncErrorLine", () => {
         expect(formatProductSyncErrorLine({ synced: 40, failed: 50 })).toBe(
             "Error: 50 of 90 products failed to upload (see log for the Shopware response)"
         );
+    });
+});
+
+describe("formatStorefrontLine", () => {
+    test("lists every domain URL Shopware has for the SalesChannel", () => {
+        expect(
+            formatStorefrontLine([
+                "https://music.trunk.localhost:8443",
+                "https://music-de.trunk.localhost:8443",
+            ])
+        ).toBe(
+            "Storefront: https://music.trunk.localhost:8443, https://music-de.trunk.localhost:8443"
+        );
+    });
+
+    test("says so when no domain could be read", () => {
+        expect(formatStorefrontLine([])).toBe("Storefront: no domains found");
     });
 });
 
