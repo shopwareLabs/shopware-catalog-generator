@@ -19,6 +19,7 @@ import {
     generateAccessKey as generateAccessKeyUtil,
     logger,
     retryOnConnectionError,
+    ShopwareApiError,
 } from "../utils/index.js";
 
 /** POST endpoints that are safe to send again after a connection error (reads and sync upserts/deletes) */
@@ -464,7 +465,10 @@ export class ShopwareApiHelpers implements ShopwareApi {
 
         if (!response.ok) {
             const text = await response.text();
-            throw new Error(`API POST ${endpoint} failed: ${response.status} - ${text}`);
+            throw new ShopwareApiError(
+                `API POST ${endpoint} failed: ${response.status} - ${text}`,
+                response.status
+            );
         }
 
         const contentType = response.headers.get("content-type") || "";
@@ -482,7 +486,10 @@ export class ShopwareApiHelpers implements ShopwareApi {
 
         if (!response.ok) {
             const text = await response.text();
-            throw new Error(`API POST ${endpoint} failed: ${response.status} - ${text}`);
+            throw new ShopwareApiError(
+                `API POST ${endpoint} failed: ${response.status} - ${text}`,
+                response.status
+            );
         }
     }
 
@@ -494,7 +501,10 @@ export class ShopwareApiHelpers implements ShopwareApi {
 
         if (!response.ok) {
             const text = await response.text();
-            throw new Error(`API GET ${endpoint} failed: ${response.status} - ${text}`);
+            throw new ShopwareApiError(
+                `API GET ${endpoint} failed: ${response.status} - ${text}`,
+                response.status
+            );
         }
 
         return (await response.json()) as T;
@@ -508,7 +518,10 @@ export class ShopwareApiHelpers implements ShopwareApi {
 
         if (!response.ok && response.status !== 204) {
             const text = await response.text();
-            throw new Error(`API DELETE ${endpoint} failed: ${response.status} - ${text}`);
+            throw new ShopwareApiError(
+                `API DELETE ${endpoint} failed: ${response.status} - ${text}`,
+                response.status
+            );
         }
     }
 
@@ -525,7 +538,10 @@ export class ShopwareApiHelpers implements ShopwareApi {
 
         if (!response.ok) {
             const text = await response.text();
-            throw new Error(`API PATCH ${endpoint} failed: ${response.status} - ${text}`);
+            throw new ShopwareApiError(
+                `API PATCH ${endpoint} failed: ${response.status} - ${text}`,
+                response.status
+            );
         }
 
         const contentType = response.headers.get("content-type") || "";

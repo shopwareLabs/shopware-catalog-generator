@@ -251,6 +251,7 @@ class ImageProcessorImpl implements PostProcessor {
             )
         );
         logUploadSummary(shortName, fileResults, mediaToLink.length - newMedia.length);
+        throwOnFailedUploads(fileResults);
     }
 
     /**
@@ -292,28 +293,21 @@ class ImageProcessorImpl implements PostProcessor {
             return cached;
         }
 
-        try {
-            interface MediaSearchResponse {
-                data?: Array<{ id: string }>;
-            }
-            const response = await apiPost(context, "search/media", {
-                filter: [{ type: "equals", field: "fileName", value: fileName }],
-                limit: 1,
-            });
-
-            if (response.ok) {
-                const data = (await response.json()) as MediaSearchResponse;
-                const media = data.data?.[0];
-                if (media) {
-                    this.mediaFileNameCache.set(fileName, media.id);
-                    return media.id;
-                }
-            }
-        } catch {
-            // On error, assume no existing media
+        // A failed search throws: treating it as "no media" creates a second media
+        // whose upload then fails on the taken file name
+        interface MediaSearchResponse {
+            data?: Array<{ id: string }>;
         }
+        const response = await apiPost(context, "search/media", {
+            filter: [{ type: "equals", field: "fileName", value: fileName }],
+            limit: 1,
+        });
+        const data = (await response.json()) as MediaSearchResponse;
+        const media = data.data?.[0];
+        if (!media) return null;
 
-        return null;
+        this.mediaFileNameCache.set(fileName, media.id);
+        return media.id;
     }
 
     /**
@@ -548,6 +542,7 @@ async function uploadCategoryBanner(
 
 /** Media already linked to a product, with whether its file exists */
 interface LinkedProductMedia {
+    productMediaId: string;
     mediaId: string;
     position: number;
     hasFile: boolean;
@@ -556,6 +551,7 @@ interface LinkedProductMedia {
 interface ProductMediaSearchResponse {
     data?: Array<{
         media?: Array<{
+            id?: string;
             mediaId?: string;
             position?: number;
             media?: { hasFile?: boolean; path?: string | null; fileName?: string | null };
@@ -566,28 +562,24 @@ interface ProductMediaSearchResponse {
 /**
  * Media linked to the product. A media entity can exist without a file when the
  * upload failed after it was created (e.g. Shopware ran out of disk space).
+ * A failed search throws: treating it as "no images" links every image a second time.
  */
 async function findLinkedProductMedia(
     context: PostProcessorContext,
     productId: string
 ): Promise<LinkedProductMedia[]> {
-    try {
-        const response = await apiPost(context, "search/product", {
-            ids: [productId],
-            associations: { media: { associations: { media: {} } } },
-        });
-        if (!response.ok) return [];
-        const data = (await response.json()) as ProductMediaSearchResponse;
-        return (data.data?.[0]?.media ?? []).map((pm, index) => ({
-            mediaId: pm.mediaId ?? "",
-            position: pm.position ?? index,
-            // Without the media association the file state is unknown: assume it exists
-            hasFile: pm.media ? (pm.media.hasFile ?? Boolean(pm.media.path)) : true,
-        }));
-    } catch {
-        // On error, assume no images (will try to upload)
-        return [];
-    }
+    const response = await apiPost(context, "search/product", {
+        ids: [productId],
+        associations: { media: { associations: { media: {} } } },
+    });
+    const data = (await response.json()) as ProductMediaSearchResponse;
+    return (data.data?.[0]?.media ?? []).map((pm, index) => ({
+        productMediaId: pm.id ?? "",
+        mediaId: pm.mediaId ?? "",
+        position: pm.position ?? index,
+        // Without the media association the file state is unknown: assume it exists
+        hasFile: pm.media ? (pm.media.hasFile ?? Boolean(pm.media.path)) : true,
+    }));
 }
 
 /**
@@ -604,21 +596,68 @@ async function reuploadMissingFiles(
     const missing = linked.flatMap((m) => {
         const image = images[m.position];
         if (m.hasFile || !m.mediaId || !image) return [];
-        return [{ ...image, mediaId: m.mediaId, isNew: true }];
+        return [{ link: m, image: { ...image, mediaId: m.mediaId, isNew: true } }];
     });
     if (missing.length === 0) {
         logger.info(`      ✓ ${shortName}: reused existing images`, { cli: true });
         return;
     }
     const results = await Promise.all(
-        missing.map((img) =>
-            uploadProductMediaFile(context, img, `${sanitizedName}-${img.view}`, shortName)
-        )
+        missing.map(async ({ link, image }) => {
+            const fileName = `${sanitizedName}-${image.view}`;
+            const result = await uploadProductMediaFile(context, image, fileName, shortName);
+            if (result !== "duplicate") return result;
+            await relinkToFileNameOwner(context, link, fileName);
+            return result;
+        })
     );
-    const uploaded = results.filter((r) => r !== "error").length;
-    logger.info(`      ✓ ${shortName}: re-uploaded ${uploaded} missing image files`, {
+    throwOnFailedUploads(results);
+    logger.info(`      ✓ ${shortName}: re-uploaded ${results.length} missing image files`, {
         cli: true,
     });
+}
+
+/**
+ * A file-less media could not take its file name because another media owns it
+ * (left over from an earlier run). Point the product link at that media and delete
+ * the empty one; otherwise every run fails on the same upload again.
+ */
+async function relinkToFileNameOwner(
+    context: PostProcessorContext,
+    link: LinkedProductMedia,
+    fileName: string
+): Promise<void> {
+    const owner = await context.api.searchEntities<{ id: string }>(
+        "media",
+        [{ type: "equals", field: "fileName", value: fileName }],
+        { limit: 1, includes: { media: ["id"] } }
+    );
+    const ownerId = owner[0]?.id;
+    if (!ownerId || ownerId === link.mediaId) {
+        throw new Error(`File name "${fileName}" is taken, but no other media owns it`);
+    }
+
+    const relink = await syncWithRetry(context, "relink product media", {
+        relinkProductMedia: {
+            entity: "product_media",
+            action: "upsert",
+            payload: [{ id: link.productMediaId, mediaId: ownerId }],
+        },
+    });
+    if (!relink.ok) {
+        throw new Error(relink.errorText ?? `Failed to relink product media: ${relink.status}`);
+    }
+    await context.api.deleteEntities("media", [link.mediaId]);
+    logger.info(`      ✓ Linked existing media "${fileName}" instead of an empty one`, {
+        cli: true,
+    });
+}
+
+/** Failed file uploads leave media without a file: report them as product errors */
+function throwOnFailedUploads(results: MediaFileUploadResult[]): void {
+    const failed = results.filter((r) => r === "error").length;
+    if (failed === 0) return;
+    throw new Error(`${failed} image file(s) failed to upload`);
 }
 
 /** Create media entities for images that have no existing media yet */

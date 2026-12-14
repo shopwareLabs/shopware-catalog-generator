@@ -31,7 +31,11 @@ export async function uploadImageWithRetry(
             const response = await apiUpload(context, endpoint, imageBuffer, format.mimeType);
 
             if (response.status >= 500 && response.status < 600) {
-                const error = new Error(`Server error: ${response.status}`);
+                // Keep Shopware's error body: the status alone does not say what failed
+                const body = (await response.text()).slice(0, 500);
+                const error = new Error(
+                    `Server error: ${response.status}${body ? ` - ${body}` : ""}`
+                );
                 Object.assign(error, { status: 429 });
                 throw error;
             }

@@ -105,10 +105,15 @@ export function requireValidName(args: CliArgs): string {
     return validation.sanitized;
 }
 
-export type ShopwareConnectionFailure = "auth" | "unreachable" | "unknown";
+export type ShopwareConnectionFailure = "auth" | "tls" | "unreachable" | "unknown";
 
 export function classifyShopwareConnectionFailure(errorMessage: string): ShopwareConnectionFailure {
     const message = errorMessage.toLowerCase();
+
+    // "unable to get local issuer certificate", "self signed certificate", altname mismatch
+    if (message.includes("certificate") || message.includes("self signed")) {
+        return "tls";
+    }
 
     if (
         message.includes("client authentication failed") ||
@@ -148,6 +153,20 @@ export function buildShopwareConnectionErrorMessage(
             `2) Create a new integration and copy Access key ID + Secret access key\n` +
             `3) Update .env: SW_CLIENT_ID=<access key ID>, SW_CLIENT_SECRET=<secret access key>\n` +
             `4) Run the command again.` +
+            logHint
+        );
+    }
+
+    if (failure === "tls") {
+        return (
+            `Cannot verify the HTTPS certificate of ${swEnvUrl}.\n\n` +
+            `Local instances often use a certificate from a local CA (mkcert, Caddy) that Bun does not trust.\n\n` +
+            `What to do:\n` +
+            `1) Find the root certificate of the local CA, e.g. "$(mkcert -CAROOT)/rootCA.pem" or Caddy's\n` +
+            `   pki/authorities/local/root.crt\n` +
+            `2) Run the command with NODE_EXTRA_CA_CERTS=<path to root certificate>\n` +
+            `   (or use the plain http:// URL of the instance)\n` +
+            `3) Run the command again.` +
             logHint
         );
     }
