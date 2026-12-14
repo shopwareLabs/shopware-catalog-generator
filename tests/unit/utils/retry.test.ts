@@ -6,7 +6,9 @@ import {
     DEFAULT_TIMEOUT_MS,
     executeWithRetry,
     getRetryAfterMs,
+    isConnectionError,
     isRateLimitError,
+    retryOnConnectionError,
     sleep,
     TimeoutError,
     withTimeout,
@@ -392,5 +394,55 @@ describe("retry utilities", () => {
             const error = new TimeoutError("test", 5000);
             expect(error.timeoutMs).toBe(5000);
         });
+    });
+});
+
+/** The TypeError Bun's fetch throws when a connection is reset or refused */
+function connectionError(code: string): TypeError {
+    return Object.assign(new TypeError(`${code}: connection failed`), { code });
+}
+
+describe("isConnectionError", () => {
+    test("detects reset and refused connections", () => {
+        expect(isConnectionError(connectionError("ECONNRESET"))).toBe(true);
+        expect(isConnectionError(connectionError("ECONNREFUSED"))).toBe(true);
+        expect(isConnectionError(connectionError("EPIPE"))).toBe(true);
+    });
+
+    test("ignores other errors", () => {
+        expect(isConnectionError(connectionError("ENOTFOUND"))).toBe(false);
+        expect(isConnectionError(new Error("API POST search/x failed: 500"))).toBe(false);
+        expect(isConnectionError({ code: "ECONNRESET" })).toBe(false);
+        expect(isConnectionError(null)).toBe(false);
+    });
+});
+
+describe("retryOnConnectionError", () => {
+    test("retries a reset connection and returns the result", async () => {
+        const fn = mock(async () => {
+            if (fn.mock.calls.length < 3) throw connectionError("ECONNRESET");
+            return "ok";
+        });
+
+        expect(await retryOnConnectionError(fn, "POST search/x", 3, 1)).toBe("ok");
+        expect(fn).toHaveBeenCalledTimes(3);
+    });
+
+    test("throws the last error after all attempts", async () => {
+        const fn = mock(async () => {
+            throw connectionError("ECONNREFUSED");
+        });
+
+        await expect(retryOnConnectionError(fn, "GET x", 2, 1)).rejects.toThrow("ECONNREFUSED");
+        expect(fn).toHaveBeenCalledTimes(2);
+    });
+
+    test("does not retry other errors", async () => {
+        const fn = mock(async () => {
+            throw new Error("API POST search/x failed: 400");
+        });
+
+        await expect(retryOnConnectionError(fn, "POST search/x", 3, 1)).rejects.toThrow("400");
+        expect(fn).toHaveBeenCalledTimes(1);
     });
 });

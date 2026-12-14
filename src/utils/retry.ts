@@ -195,3 +195,49 @@ export function isRateLimitError(error: unknown): boolean {
 export function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+/** fetch error codes where the request got no response (Bun sets `code` on the TypeError) */
+const CONNECTION_ERROR_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "EPIPE"]);
+
+/** Default attempts for {@link retryOnConnectionError} */
+export const CONNECTION_RETRY_ATTEMPTS = 3;
+
+/** Default first delay for {@link retryOnConnectionError}, doubled per retry (ms) */
+export const CONNECTION_RETRY_DELAY_MS = 250;
+
+/**
+ * True for a refused or reset connection. A server can close an idle keep-alive
+ * socket just as the client reuses it; the request then fails without a response.
+ */
+export function isConnectionError(error: unknown): boolean {
+    if (!(error instanceof Error) || !("code" in error)) return false;
+    return typeof error.code === "string" && CONNECTION_ERROR_CODES.has(error.code);
+}
+
+/**
+ * Run `fn` again when it fails with a connection error. Only use it for requests
+ * that are safe to repeat (reads, upserts with IDs, deletes): a reset can in
+ * theory also happen after the server handled the request.
+ */
+export async function retryOnConnectionError<T>(
+    fn: () => Promise<T>,
+    label: string,
+    attempts = CONNECTION_RETRY_ATTEMPTS,
+    baseDelayMs = CONNECTION_RETRY_DELAY_MS
+): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await fn();
+        } catch (error) {
+            if (attempt >= attempts || !isConnectionError(error)) throw error;
+            const delay = baseDelayMs * 2 ** (attempt - 1);
+            logger.warn(
+                `${label}: connection lost, retry ${attempt}/${attempts - 1} in ${delay}ms`,
+                {
+                    data: error,
+                }
+            );
+            await sleep(delay);
+        }
+    }
+}
