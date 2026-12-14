@@ -94,22 +94,35 @@ async function loadRows(
     );
 }
 
-async function categoryProductIds(
+/**
+ * Why each product is missing from the "Price display" listing (no entry = listed). The
+ * listing reads `categoryTree`, which Shopware only rebuilds when the product is written,
+ * so a mapping row alone is not enough.
+ */
+async function categoryListingProblems(
     context: FeatureCheckContext,
     productIds: string[]
-): Promise<Set<string>> {
+): Promise<Map<string, string>> {
     const rows = await context.api.searchEntities<{
         id: string;
-        categories?: Array<{ name?: string | null }> | null;
+        categoryTree?: string[] | null;
+        categories?: Array<{ id: string; name?: string | null }> | null;
     }>("product", [{ type: "equalsAny", field: "id", value: productIds }], {
         limit: 100,
         associations: { categories: {} },
     });
-    return new Set(
-        rows
-            .filter((row) => row.categories?.some((c) => c.name === PRICE_DISPLAY_CATEGORY))
-            .map((row) => row.id)
-    );
+    const problems = new Map<string, string>();
+    for (const row of rows) {
+        const category = row.categories?.find((c) => c.name === PRICE_DISPLAY_CATEGORY);
+        if (!category) {
+            problems.set(row.id, `not in "${PRICE_DISPLAY_CATEGORY}"`);
+            continue;
+        }
+        if (!row.categoryTree?.includes(category.id)) {
+            problems.set(row.id, `in "${PRICE_DISPLAY_CATEGORY}" but not in its category index`);
+        }
+    }
+    return problems;
 }
 
 const priceDisplay: FeatureCheck = {
@@ -119,10 +132,10 @@ const priceDisplay: FeatureCheck = {
         if (holders.length === 0) return skip("blueprint has no price display roles");
 
         const ids = holders.map((p) => p.id);
-        const [rows, children, listed] = await Promise.all([
+        const [rows, children, listingProblems] = await Promise.all([
             loadRows(context, "id", ids),
             loadRows(context, "parentId", ids),
-            categoryProductIds(context, ids),
+            categoryListingProblems(context, ids),
         ]);
         const byId = new Map(rows.map((row) => [row.id, row]));
 
@@ -133,7 +146,7 @@ const priceDisplay: FeatureCheck = {
             if (!row) return [`${role}: ${product.name} not in Shopware`];
             const ownChildren = children.filter((c) => c.parentId === product.id);
             const problem = priceRoleProblem(role, row, ownChildren);
-            const unlisted = listed.has(product.id) ? null : `not in "${PRICE_DISPLAY_CATEGORY}"`;
+            const unlisted = listingProblems.get(product.id) ?? null;
             return [problem, unlisted]
                 .filter((p): p is string => p !== null)
                 .map((p) => `${role}: ${product.name} ${p}`);

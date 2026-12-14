@@ -64,9 +64,16 @@ function categoryOperations(
                     type: "page",
                     displayNestedProducts: false,
                     visible: true,
-                    products: productIds.map((id) => ({ id })),
                 },
             ],
+        },
+        // Assigned from the product side: Shopware only rebuilds a product's category index
+        // (product.categoryTree, which the listing reads) when the product itself is written.
+        // A nested "products" list on the category adds the mapping rows but leaves the index stale.
+        assignProducts: {
+            entity: "product",
+            action: "upsert",
+            payload: productIds.map((id) => ({ id, categories: [{ id: category.id }] })),
         },
         // Shopware rejects sync operations with an empty payload
         ...(staleIds.length > 0 && {

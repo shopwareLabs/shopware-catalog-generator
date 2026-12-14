@@ -152,7 +152,9 @@ describe("TestingProcessor", () => {
                 .filter((body) => body.includes("priceDisplayCategory"));
             expect(priceDisplaySyncs).toHaveLength(1);
             expect(priceDisplaySyncs[0]).toContain('"name":"Price display"');
-            expect(priceDisplaySyncs[0]).toContain('"products":[{"id":"ref"}]');
+            expect(priceDisplaySyncs[0]).toContain(
+                '"assignProducts":{"entity":"product","action":"upsert","payload":[{"id":"ref","categories"'
+            );
             expect(result.errors.some((e) => e.includes("Price display"))).toBe(false);
         });
 

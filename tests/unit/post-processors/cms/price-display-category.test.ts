@@ -34,9 +34,9 @@ interface CategorySync {
             type: string;
             displayNestedProducts: boolean;
             visible: boolean;
-            products: unknown;
         }>;
     };
+    assignProducts: { entity: string; action: string; payload: unknown[] };
     unassignStale?: { entity: string; action: string; payload: unknown[] };
 }
 
@@ -107,10 +107,20 @@ describe("ensurePriceDisplayCategory", () => {
                 type: "page",
                 displayNestedProducts: false,
                 visible: true,
-                // Blueprint order, not search order
-                products: [{ id: "ref" }, { id: "tiered" }],
             },
         ]);
+        // Written from the product side, so Shopware updates the product category index.
+        // Blueprint order, not search order
+        const categoryId = sync.priceDisplayCategory.payload[0]?.id;
+        expect(sync.assignProducts).toEqual({
+            entity: "product",
+            action: "upsert",
+            payload: [
+                { id: "ref", categories: [{ id: categoryId }] },
+                { id: "tiered", categories: [{ id: categoryId }] },
+            ],
+        });
+        expect(Object.keys(sync)).toEqual(["priceDisplayCategory", "assignProducts"]);
     });
 
     test("updates the existing category and unassigns products that lost their role", async () => {
@@ -130,10 +140,10 @@ describe("ensurePriceDisplayCategory", () => {
         expect(error).toBeNull();
         const sync = categorySync(mockApi);
         expect(sync.priceDisplayCategory.payload[0]?.id).toBe("pd-cat");
-        expect(sync.priceDisplayCategory.payload[0]?.products).toEqual([
-            { id: "ref" },
-            { id: "list" },
-            { id: "tiered" },
+        expect(sync.assignProducts.payload).toEqual([
+            { id: "ref", categories: [{ id: "pd-cat" }] },
+            { id: "list", categories: [{ id: "pd-cat" }] },
+            { id: "tiered", categories: [{ id: "pd-cat" }] },
         ]);
         expect(sync.unassignStale).toEqual({
             entity: "product_category",

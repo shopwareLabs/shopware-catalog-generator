@@ -368,7 +368,7 @@ describe("priceRoleProblem", () => {
 
 describe("price-display check", () => {
     const check = findCheck("price-display");
-    const listed = [{ name: PRICE_DISPLAY_CATEGORY }];
+    const listed = [{ id: "pd-cat", name: PRICE_DISPLAY_CATEGORY }];
     const blueprint = blueprintWith([
         createTestProduct({
             id: "ref",
@@ -389,11 +389,13 @@ describe("price-display check", () => {
         purchaseUnit: 6,
         referenceUnit: 1,
         categories: listed,
+        categoryTree: ["root", "pd-cat"],
     };
     const tierRow = {
         id: "tier",
         prices: [{ quantityStart: 1 }, { quantityStart: 10 }],
         categories: listed,
+        categoryTree: ["root", "pd-cat"],
     };
 
     test("skips a blueprint without price display roles", async () => {
@@ -438,6 +440,21 @@ describe("price-display check", () => {
         });
     });
 
+    test("fails for a role product whose category index misses the testing category", async () => {
+        // Assigned through the category only: the mapping exists, the listing still hides it
+        const outcome = await check.run(
+            createContext({
+                blueprint,
+                search: searchWith([refRow, { ...tierRow, categoryTree: ["root"] }]),
+            })
+        );
+
+        expect(outcome).toEqual({
+            status: "fail",
+            detail: `tiered-price: Mug in "${PRICE_DISPLAY_CATEGORY}" but not in its category index`,
+        });
+    });
+
     test("checks the variant cheapest price against the children of the parent", async () => {
         const variantBlueprint = blueprintWith([
             createTestProduct({
@@ -449,7 +466,12 @@ describe("price-display check", () => {
         const search: SearchHandler = (_entity, filters) => {
             if (filters[0]?.field !== "parentId") {
                 return [
-                    { id: "v", variantListingConfig: { mainVariantId: "big" }, categories: listed },
+                    {
+                        id: "v",
+                        variantListingConfig: { mainVariantId: "big" },
+                        categories: listed,
+                        categoryTree: ["pd-cat"],
+                    },
                 ];
             }
             return [
