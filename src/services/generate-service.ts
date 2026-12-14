@@ -28,6 +28,7 @@ import { DEFAULT_PROCESSOR_OPTIONS, registry, runProcessors } from "../post-proc
 import {
     buildPropertyMaps,
     detectShopwareCapabilities,
+    getSalesChannelDomainUrls,
     syncCategories,
     syncProducts,
     syncPropertyGroups,
@@ -310,7 +311,8 @@ async function syncToShopware(
         progress
     );
 
-    out.push(...formatCompletion(salesChannelName, blueprint, upload, processorResults));
+    const storefrontUrls = await getSalesChannelDomainUrls(deps.apiHelpers, upload.salesChannel.id);
+    out.push(...formatCompletion(salesChannelName, storefrontUrls, upload, processorResults));
     return {
         lines: out.lines,
         summary: buildSummary(salesChannelName, blueprint, upload, processorResults),
@@ -403,9 +405,17 @@ async function runAllProcessors(
     return results;
 }
 
+/** Storefront line of the summary: the SalesChannel's domains as Shopware has them */
+export function formatStorefrontLine(urls: string[]): string {
+    if (urls.length === 0) {
+        return `Storefront: no domains found`;
+    }
+    return `Storefront: ${urls.join(", ")}`;
+}
+
 function formatCompletion(
     salesChannelName: string,
-    blueprint: HydratedBlueprint,
+    storefrontUrls: string[],
     upload: UploadResult,
     results: PostProcessorResult[]
 ): string[] {
@@ -420,7 +430,7 @@ function formatCompletion(
         ``,
         `=== Generation Complete ===`,
         `SalesChannel: ${salesChannelName}`,
-        `Storefront: ${blueprint.salesChannel.baseUrl}`,
+        formatStorefrontLine(storefrontUrls),
         `Post-processors: ${totalProcessed} processed, ${totalErrors} errors`,
         ...errorLines,
     ];

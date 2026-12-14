@@ -196,6 +196,10 @@ const { checks, errors } = await verifyStorefrontDomains(urls); // sequential, o
 // errors: ["SalesChannel has no domains"] when urls is empty
 ```
 
+`getSalesChannelDomainUrls(api, salesChannelId)` reads the domain URLs from Shopware (empty list
+on error). The `generate` summary prints them, since the blueprint's `salesChannel.baseUrl`
+is a `localhost:8000` placeholder from blueprint creation and wrong on lanes or https shops.
+
 ### Languages and translation payloads (languages.ts, translation-payload.ts)
 
 `getShopLanguages(api, salesChannelId)` reads the system language and the SalesChannel
