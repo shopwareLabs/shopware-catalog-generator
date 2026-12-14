@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import type { PostProcessorContext } from "../../../src/post-processors/index.js";
 
@@ -7,6 +7,7 @@ import {
     ImageProcessor,
 } from "../../../src/post-processors/image-processor.js";
 import { ShopwareCapabilities } from "../../../src/shopware/version.js";
+import { ShopwareApiError } from "../../../src/utils/index.js";
 import { createTestBlueprint, createTestProduct } from "../../helpers/blueprint-factory.js";
 import { createTestContext } from "../../helpers/post-processor-context.js";
 import { createMockProductMetadata, MockImageProvider } from "../../mocks/index.js";
@@ -263,6 +264,125 @@ describe("ImageProcessor", () => {
             ]);
             expect(uploads[0]?.endpoint).toContain("fileName=Desk-Lamp-lifestyle");
             expect(mockApi.getCallsByEndpoint("_action/sync")).toHaveLength(0);
+        });
+
+        /** "Desk Lamp" with a linked lifestyle media that has no file */
+        function brokenProductContext(
+            openGraphMediaId: string | null = "m-ok"
+        ): ReturnType<typeof createTestContext> {
+            const views = [
+                { view: "front" as const, prompt: "a" },
+                { view: "lifestyle" as const, prompt: "b" },
+            ];
+            const setup = createTestContext({
+                blueprint: createTestBlueprint({
+                    products: [
+                        createTestProduct({
+                            id: "p-broken",
+                            name: "Desk Lamp",
+                            metadata: createMockProductMetadata({ imageDescriptions: views }),
+                        }),
+                    ],
+                }),
+                metadataMap: new Map([["p-broken", { imageDescriptions: views }]]),
+                cachedImages: new Set(["p-broken-front", "p-broken-lifestyle"]),
+                dryRun: false,
+                imageProvider: new MockImageProvider(),
+            });
+            setup.mockApi.mockPostResponse("search/product", {
+                data: [
+                    {
+                        id: "p-broken",
+                        openGraphMediaId,
+                        media: [
+                            { id: "pm-ok", mediaId: "m-ok", position: 0, media: { hasFile: true } },
+                            {
+                                id: "pm-empty",
+                                mediaId: "m-empty",
+                                position: 1,
+                                media: { hasFile: false },
+                            },
+                        ],
+                    },
+                ],
+            });
+            return setup;
+        }
+
+        test("links the media that owns a taken file name instead of the empty one", async () => {
+            const { context, mockApi } = brokenProductContext();
+            spyOn(mockApi, "postRaw").mockRejectedValue(
+                new ShopwareApiError(
+                    'API POST _action/media/m-empty/upload failed: 400 - {"errors":[{"code":"CONTENT__MEDIA_DUPLICATED_FILE_NAME"}]}',
+                    400
+                )
+            );
+            mockApi.mockSearchResponse("media", [{ id: "m-owner" }]);
+
+            const result = await ImageProcessor.process(context);
+
+            expect(result.errors).toEqual([]);
+            // A 400 is not retried like a server error
+            expect(mockApi.postRaw).toHaveBeenCalledTimes(1);
+            const syncs = mockApi.getCallsByEndpoint("_action/sync");
+            expect(JSON.stringify(syncs[0]?.body)).toContain(
+                '"payload":[{"id":"pm-empty","mediaId":"m-owner"}]'
+            );
+            expect(JSON.stringify(syncs[1]?.body)).toContain(
+                '"entity":"media","action":"delete","payload":[{"id":"m-empty"}]'
+            );
+            // The social sharing image uses another media: leave it alone
+            expect(JSON.stringify(syncs[0]?.body)).not.toContain("openGraphMediaId");
+        });
+
+        test("moves the social sharing image off the empty media before deleting it", async () => {
+            const { context, mockApi } = brokenProductContext("m-empty");
+            spyOn(mockApi, "postRaw").mockRejectedValue(
+                new ShopwareApiError(
+                    'API POST _action/media/m-empty/upload failed: 400 - {"errors":[{"code":"CONTENT__MEDIA_DUPLICATED_FILE_NAME"}]}',
+                    400
+                )
+            );
+            mockApi.mockSearchResponse("media", [{ id: "m-owner" }]);
+
+            const result = await ImageProcessor.process(context);
+
+            expect(result.errors).toEqual([]);
+            const syncs = mockApi.getCallsByEndpoint("_action/sync");
+            expect(JSON.stringify(syncs[0]?.body)).toContain(
+                '"entity":"product","action":"upsert","payload":[{"id":"p-broken","openGraphMediaId":"m-owner"}]'
+            );
+            expect(JSON.stringify(syncs[1]?.body)).toContain(
+                '"entity":"media","action":"delete","payload":[{"id":"m-empty"}]'
+            );
+        });
+
+        test("reports failed file uploads as errors", async () => {
+            const { context, mockApi } = brokenProductContext();
+            spyOn(mockApi, "postRaw").mockRejectedValue(
+                new ShopwareApiError("API POST upload failed: 400 - broken image", 400)
+            );
+
+            const result = await ImageProcessor.process(context);
+
+            expect(result.errors).toEqual([
+                "Failed to upload images for Desk Lamp: 1 image file(s) failed to upload",
+            ]);
+        });
+
+        test("does not link images again when the linked media lookup fails", async () => {
+            const { context, mockApi } = brokenProductContext();
+            const post = mockApi.post.bind(mockApi);
+            spyOn(mockApi, "post").mockImplementation(async (endpoint, body) => {
+                if (endpoint === "search/product") throw new Error("ECONNRESET");
+                return post(endpoint, body);
+            });
+
+            const result = await ImageProcessor.process(context);
+
+            expect(result.errors).toEqual(["Failed to upload images for Desk Lamp: ECONNRESET"]);
+            expect(mockApi.getCallsByEndpoint("_action/sync")).toHaveLength(0);
+            expect(mockApi.getCallsByEndpoint("_action/media/")).toHaveLength(0);
         });
 
         test("uploads new media for products without existing Shopware images", async () => {

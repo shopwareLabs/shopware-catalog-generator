@@ -7,6 +7,17 @@
 
 import type { ShopwareApi } from "../shopware/api-helpers.js";
 
+/** A Shopware API request that got an error response; keeps the HTTP status */
+export class ShopwareApiError extends Error {
+    constructor(
+        message: string,
+        readonly status: number
+    ) {
+        super(message);
+        this.name = "ShopwareApiError";
+    }
+}
+
 /** Context required for making Shopware API requests */
 export interface ShopwareRequestContext {
     /** Shopware API helpers — the single gateway for all Shopware calls */
@@ -57,6 +68,8 @@ export async function apiUpload(
         return new Response(null, { status: 204 });
     } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
-        return new Response(errorMessage, { status: 500 });
+        // Keep Shopware's status: a 400 (e.g. duplicated file name) must not look like a 5xx
+        const status = error instanceof ShopwareApiError ? error.status : 500;
+        return new Response(errorMessage, { status });
     }
 }

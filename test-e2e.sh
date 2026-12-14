@@ -17,6 +17,7 @@
 #   ./test-e2e.sh --sw-dev=67 --reuse=<name> --skip-hydrate          # Run against a local sw-dev lane
 #   ./test-e2e.sh --reuse=<name> --languages=none                    # English only (default: de-DE)
 #   ./test-e2e.sh --sw-dev=67 --template=<name>                      # Published template, like an external user
+#   ./test-e2e.sh --sw-dev=trunk --https --reuse=<name> --skip-hydrate # Admin API over https (sw-dev Caddy proxy)
 #
 #   ./test-e2e-lanes.sh --lanes=sw65,sw66,sw67,sw68,trunk           # Same content on several lanes (see that script)
 #
@@ -31,6 +32,10 @@
 # - A temporary admin integration is created via bin/console integration:create
 # - Its credentials are only exported to this script's child processes
 # - The integration is deleted via the Admin API when the script exits (pass or fail)
+# - The root CA of the sw-dev HTTPS proxy (container sw-dev-https, SW_DEV_HTTPS_CONTAINER) is
+#   exported as NODE_EXTRA_CA_CERTS, so Bun trusts the https://<store>.<lane>.localhost:8443
+#   storefront domains. An existing NODE_EXTRA_CA_CERTS is kept.
+# - --https sends the Admin API calls to https://<lane host>:8443 (SW_DEV_HTTPS_PORT) instead of APP_URL
 #
 # `generate` already runs every processor. Phase 4 runs them again in groups to check that
 # each one is idempotent (each group runs even if an earlier one failed; the phase fails at the end):
@@ -74,6 +79,7 @@ INSPIRE_URL=""
 CUSTOM_NAME=""
 CUSTOM_DESCRIPTION=""
 SW_DEV_LANE=""
+SW_DEV_HTTPS=false
 TEMPLATE_NAME=""
 LANGUAGES="${E2E_LANGUAGES:-de-DE}"
 
@@ -105,6 +111,9 @@ for arg in "$@"; do
             ;;
         --sw-dev=*)
             SW_DEV_LANE="${arg#*=}"
+            ;;
+        --https)
+            SW_DEV_HTTPS=true
             ;;
         --languages=*)
             LANGUAGES="${arg#*=}"
@@ -196,6 +205,27 @@ create_temp_integration_via_api() {
     [ -n "$(fetch_temp_integration_token || true)" ]
 }
 
+# sw-dev serves the storefront domains (and the API with --https) through a Caddy proxy
+# with a local CA that Bun does not trust. Export its root certificate for Bun and curl.
+trust_sw_dev_https_ca() {
+    if [ -n "${NODE_EXTRA_CA_CERTS:-}" ]; then
+        return 0
+    fi
+    local container="${SW_DEV_HTTPS_CONTAINER:-sw-dev-https}" runtime ca_file
+    for runtime in podman docker; do
+        command -v "$runtime" >/dev/null 2>&1 || continue
+        ca_file=$(mktemp "${TMPDIR:-/tmp}/sw-dev-https-ca.XXXXXX")
+        if "$runtime" exec "$container" cat /data/caddy/pki/authorities/local/root.crt >"$ca_file" 2>/dev/null &&
+            [ -s "$ca_file" ]; then
+            export NODE_EXTRA_CA_CERTS="$ca_file"
+            echo "Trusting the sw-dev HTTPS CA ($container) via NODE_EXTRA_CA_CERTS"
+            return 0
+        fi
+        rm -f "$ca_file"
+    done
+    echo "WARNING: No root CA found in container '$container'. HTTPS domains fail unless NODE_EXTRA_CA_CERTS is set."
+}
+
 create_temp_integration() {
     if [ ! -x "$SW_DEV_BIN" ]; then
         echo "ERROR: sw-dev not found at $SW_DEV_BIN (set SW_DEV_BIN)"
@@ -209,6 +239,18 @@ create_temp_integration() {
         exit 1
     fi
     export SW_ENV_URL="${app_url%/}"
+
+    trust_sw_dev_https_ca
+    if [ "$SW_DEV_HTTPS" = true ]; then
+        local host
+        host=$(echo "$app_url" | sed -E 's|^https?://||; s|[:/].*$||')
+        export SW_ENV_URL="https://$host:${SW_DEV_HTTPS_PORT:-8443}"
+        # Only this script's curl calls (all to SW_ENV_URL) use the local CA bundle
+        if [ -n "${NODE_EXTRA_CA_CERTS:-}" ]; then
+            export CURL_CA_BUNDLE="$NODE_EXTRA_CA_CERTS"
+        fi
+        echo "Using the Admin API over HTTPS: $SW_ENV_URL"
+    fi
 
     TEMP_INTEGRATION_KEY="SWIA$(openssl rand -hex 11 | tr 'a-f' 'A-F')"
     TEMP_INTEGRATION_SECRET="$(openssl rand -hex 32)"
