@@ -802,7 +802,8 @@ For each product:
 1. Generate a name in format: "Product Type - Property1 - Property2"
    Example for furniture: "Dining Chair - Oak - High Back"
    Example for beauty: "Hydrating Cream - Rose Scent - 50ml"
-2. Write a detailed description (200+ words, HTML formatted)
+2. Write a detailed description (200+ words, HTML formatted). Do NOT mention the manufacturer
+   or any brand name in the description: brands are replaced later
 3. Generate 2-3 properties that are APPROPRIATE for this store type and product
 4. Assign one of the manufacturer names listed above (distribute evenly!)
 5. For each imageView, provide an AI image generation prompt
