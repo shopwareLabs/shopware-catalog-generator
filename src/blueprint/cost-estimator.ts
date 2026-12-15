@@ -547,7 +547,7 @@ function lookupImageUnitPrice(
     selection: ModelSelection,
     kind: "generate" | "edit" = "generate"
 ): number | null {
-    if (selection.imageProvider === "none") return 0;
+    if (selection.imageProvider === "none" || selection.imageProvider === "local") return 0;
     if (selection.imageProvider === "pollinations") return null; // Billed in pollen
     return lookupOpenAiImagePrice(selection, kind);
 }
@@ -609,6 +609,10 @@ const PROVIDER_AND_SCOPE_NOTES: CostNote[] = [
         text: () => "Pollinations images are billed in pollen.",
     },
     {
+        applies: ({ selection }) => selection.imageProvider === "local",
+        text: () => "Local images cost $0 and take 15-70 s each on Apple Silicon (one at a time).",
+    },
+    {
         applies: ({ selection }) =>
             selection.imageProvider === "openai" && lookupImageUnitPrice(selection) === null,
         text: ({ selection }) => `No price data for image model "${selection.imageModel}".`,
@@ -656,7 +660,9 @@ function variantImageNotes(input: CostEstimateInput): string[] {
     const { scope, selection } = input;
     if (scope !== "full" && scope !== "variant-images") return [];
     if (selection.imageProvider === "pollinations") {
-        return ["Variant colour images need image editing (OpenAI); skipped with Pollinations."];
+        return [
+            "Variant colour images need image editing (OpenAI or local); skipped with Pollinations.",
+        ];
     }
     const notes: string[] = [];
     if (scope === "full" && input.pendingImages.variantColor > 0) {
@@ -664,7 +670,11 @@ function variantImageNotes(input: CostEstimateInput): string[] {
             "Variant colour images are an upper bound: not every variant product has colours."
         );
     }
-    if (input.pendingImages.variantColor > 0 && !hasEditPrice(selection)) {
+    if (
+        selection.imageProvider === "openai" &&
+        input.pendingImages.variantColor > 0 &&
+        !hasEditPrice(selection)
+    ) {
         notes.push(
             "Variant colour images are priced like new images; edits also pay for the input image."
         );
@@ -675,6 +685,7 @@ function variantImageNotes(input: CostEstimateInput): string[] {
 function describeImageSelection(selection: ModelSelection): string {
     if (selection.imageProvider === "none") return "disabled";
     if (selection.imageProvider === "pollinations") return `pollinations / ${selection.imageModel}`;
+    if (selection.imageProvider === "local") return `local / ${selection.imageModel}`;
     return `openai / ${selection.imageModel} (${selection.imageQuality} quality)`;
 }
 

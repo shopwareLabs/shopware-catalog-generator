@@ -6,10 +6,12 @@ import type { LogOptions } from "../../../src/utils/index.js";
 import {
     createProviders,
     parseAIProvider,
+    parseImageProvider,
     parsePositiveInteger,
     providerConfigFromEnv,
     resolveModelSelection,
 } from "../../../src/providers/factory.js";
+import { LocalImageProvider } from "../../../src/providers/local-image-provider.js";
 import { NoOpImageProvider } from "../../../src/providers/noop-provider.js";
 import { OllamaTextProvider } from "../../../src/providers/ollama-provider.js";
 import { OpenAIImageProvider } from "../../../src/providers/openai-provider.js";
@@ -313,7 +315,15 @@ describe("AI_CONCURRENCY for hosted providers", () => {
 });
 
 describe("providerConfigFromEnv", () => {
-    const keys = ["AI_PROVIDER", "OLLAMA_BASE_URL", "AI_CONCURRENCY", "AI_TOKEN_LIMIT"] as const;
+    const keys = [
+        "AI_PROVIDER",
+        "OLLAMA_BASE_URL",
+        "AI_CONCURRENCY",
+        "AI_TOKEN_LIMIT",
+        "IMAGE_PROVIDER",
+        "IMAGE_BASE_URL",
+        "IMAGE_SIZE",
+    ] as const;
     const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
 
     afterEach(() => {
@@ -336,9 +346,67 @@ describe("providerConfigFromEnv", () => {
         });
     });
 
+    test("reads the local image server and size", () => {
+        process.env.IMAGE_PROVIDER = "local";
+        process.env.IMAGE_BASE_URL = "http://gpu-box:1234/v1";
+        process.env.IMAGE_SIZE = "1024";
+        expect(providerConfigFromEnv()).toMatchObject({
+            imageProvider: "local",
+            imageBaseUrl: "http://gpu-box:1234/v1",
+            imageSize: 1024,
+        });
+    });
+
+    test("rejects an unknown IMAGE_PROVIDER", () => {
+        process.env.IMAGE_PROVIDER = "sdcpp";
+        expect(() => providerConfigFromEnv()).toThrow(
+            'Unknown IMAGE_PROVIDER "sdcpp". Use one of: openai, pollinations, local, none.'
+        );
+    });
+
     test("rejects an invalid AI_CONCURRENCY", () => {
         process.env.AI_CONCURRENCY = "0";
         expect(() => providerConfigFromEnv()).toThrow(/AI_CONCURRENCY must be a whole number/);
+    });
+});
+
+describe("parseImageProvider", () => {
+    test("is undefined when unset, so AI_PROVIDER decides", () => {
+        expect(parseImageProvider(undefined)).toBeUndefined();
+        expect(parseImageProvider("")).toBeUndefined();
+    });
+
+    test("accepts every image provider", () => {
+        expect(parseImageProvider("local")).toBe("local");
+        expect(parseImageProvider("none")).toBe("none");
+    });
+});
+
+describe("local images", () => {
+    afterEach(() => {
+        mock.restore();
+    });
+
+    test("work with Ollama text and need no key", () => {
+        const { image, warns } = createImage({ aiProvider: "ollama", imageProvider: "local" });
+        expect(image).toBeInstanceOf(LocalImageProvider);
+        expect(warns).toEqual([]);
+        expect(resolveModelSelection({ aiProvider: "ollama", imageProvider: "local" })).toEqual({
+            textProvider: "ollama",
+            textModel: "qwen3.6:35b-a3b",
+            imageProvider: "local",
+            imageModel: "sd-server",
+        });
+    });
+
+    test("record IMAGE_MODEL as the model name", () => {
+        expect(
+            resolveModelSelection({
+                aiProvider: "ollama",
+                imageProvider: "local",
+                imageModel: "flux2-klein-4b",
+            }).imageModel
+        ).toBe("flux2-klein-4b");
     });
 });
 

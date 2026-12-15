@@ -1,9 +1,9 @@
-# Local models with Ollama
+# Local models: Ollama for text, stable-diffusion.cpp for images
 
 `AI_PROVIDER=ollama` writes the catalog text (categories, products, properties, prices, CMS
 pages, translations) with a model running on your own machine. No API key, no cost, nothing
-leaves the machine. Ollama cannot generate images: images are off unless you add a hosted
-image provider.
+leaves the machine. Ollama cannot generate images; `IMAGE_PROVIDER=local` adds them with
+stable-diffusion.cpp on the same machine (section 6).
 
 ## 1. Install Ollama and pull a model
 
@@ -63,7 +63,9 @@ AI_MODEL=qwen3.6:35b-a3b
 # AI_CONCURRENCY=1                            # Match OLLAMA_NUM_PARALLEL
 # AI_TOKEN_LIMIT=32000                        # Match the context size
 
-# Images: off by default. For images, add a hosted provider with its own key:
+# Images: off by default. Local images, see "6. Local images" below:
+# IMAGE_PROVIDER=local
+# Or a hosted provider with its own key:
 # IMAGE_PROVIDER=pollinations
 # IMAGE_API_KEY=sk_your_pollinations_secret_key
 ```
@@ -101,6 +103,61 @@ launchctl setenv OLLAMA_NUM_PARALLEL 2   # then restart the Ollama app
 AI_CONCURRENCY=2
 ```
 
+## 6. Local images (stable-diffusion.cpp)
+
+Ollama cannot make images (see [Limits](#limits)). [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
+can: its `sd-server` has the OpenAI images API (`/v1/images/generations` and `/v1/images/edits`),
+runs on Metal and needs no Python. With FLUX.2 Klein 4B (Apache 2.0) it makes the product,
+category, CMS and theme images, and recolours product images for colour variants.
+
+Download the server and the three model files (about 9 GB):
+
+```bash
+mkdir -p ~/sdcpp/models && cd ~/sdcpp
+# Server: the Darwin-macOS arm64 zip of the latest release
+gh release download -R leejet/stable-diffusion.cpp -p '*Darwin-macOS*arm64.zip' -O sd.zip
+unzip sd.zip -d bin && xattr -dr com.apple.quarantine bin
+HF=https://huggingface.co
+curl -L -o models/flux-2-klein-4b-Q8_0.gguf $HF/leejet/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q8_0.gguf
+curl -L -o models/Qwen3-4B-Q8_0.gguf $HF/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q8_0.gguf
+curl -L -o models/flux2-vae.safetensors $HF/Comfy-Org/Flux-2-Klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors
+```
+
+Start it (Klein is distilled: 4 steps, no guidance):
+
+```bash
+./bin/sd-server --listen-port 1234 \
+  --diffusion-model models/flux-2-klein-4b-Q8_0.gguf \
+  --llm models/Qwen3-4B-Q8_0.gguf \
+  --vae models/flux2-vae.safetensors \
+  --steps 4 --cfg-scale 1.0
+```
+
+Configure the generator:
+
+```env
+IMAGE_PROVIDER=local
+IMAGE_MODEL=flux2-klein-4b             # Only a label for the forecast and generation.json
+# IMAGE_BASE_URL=http://127.0.0.1:1234/v1
+# IMAGE_SIZE=768                       # Longest side in pixels; the aspect ratio is kept
+```
+
+`bun run provider:check` generates one test image. The provider sends one image at a time, no
+key, and the forecast prices local images at $0. If the server is not running, the generator
+says so once and the images fail; re-run with `bun run image fix` or `--only=...` later.
+
+Measured on an Apple M4 Pro (48 GB), Klein 4B Q8, nothing else running:
+
+| Task                       | Time per image | About 300 images (one store) |
+| -------------------------- | -------------- | ---------------------------- |
+| Generate 768×768 (default) | 17 s           | 1.5 h                        |
+| Generate 1024×1024         | 31 s           | 2.5 h                        |
+| Recolour (edit) 1024×1024  | 67 s           | per colour variant image     |
+
+The first image after the start takes about 55 s (the models load). Text (Ollama) and images
+(sd-server) run one after the other during hydration, so they do not compete for the GPU.
+FLUX.2 Klein 9B is better but under a non-commercial licence; keep 4B for published templates.
+
 ## Speed
 
 One 90-product store ("lighting", 51 categories, images off, translations off) on an Apple M4 Pro
@@ -124,7 +181,8 @@ All runs finished without failed calls and with valid structured output (28 to 2
   Image models such as `x/flux2-klein` still show up in the model library and `ollama pull`
   works, but Ollama 0.40.21 (tested) answers `ollama run`, `/api/generate`
   and `/v1/images/generations` with "image generation models are not currently supported"
-  or 404. Use `IMAGE_PROVIDER=pollinations` or `openai` for images.
+  or 404. Use `IMAGE_PROVIDER=local` (stable-diffusion.cpp, see above), `pollinations` or
+  `openai` for images.
 - Thinking is always off (`reasoning_effort: "none"`). With thinking, qwen3.6 took 50 s instead
   of 14 s for the same 3-product call, with the same valid output.
-- Variant colour images need image editing (OpenAI), as with every other text provider.
+- Variant colour images need image editing: `IMAGE_PROVIDER=local` or `openai`.

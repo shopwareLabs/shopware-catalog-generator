@@ -64,6 +64,7 @@ Providers may ignore `width`/`height` if they use fixed sizes or prefer their ow
 | --------------------- | -------------- | ----------------- | -------------- | ---------------------- |
 | OpenAI                | `openai`       | gpt-image-1-mini  | 10             | Cost-focused default   |
 | Pollinations (sk\_\*) | `pollinations` | flux/klein/zimage | 5              | Direct base64 response |
+| Local (sd-server)     | `local`        | server's model    | 1              | No key, edits, $0      |
 | Noop                  | `none`         | -                 | 1              | Disabled (no images)   |
 
 **OpenAI Image Notes:**
@@ -114,6 +115,18 @@ provider tips. `AI_CONCURRENCY` overrides `maxConcurrency` for every text provid
 - "Connection error." and "404 model not found" are rethrown with a hint (`describeOllamaError`).
 - The cost forecast prices Ollama text at $0.
 
+**Local image Notes** (`local-image-provider.ts`):
+
+- Any server with the OpenAI images API; tested with stable-diffusion.cpp `sd-server` and
+  FLUX.2 Klein 4B (setup in [docs/ollama.md](../../docs/ollama.md)). No key, no `model` field.
+- Uses `fetch`, not the OpenAI SDK: the SDK types only allow OpenAI's fixed sizes.
+  `localImageSize()` keeps the requested aspect ratio, longest side `IMAGE_SIZE`, multiples of 16.
+- Generations ask for WebP; edits send the source as multipart `image[]` and ask for PNG
+  (`sd-server` edits only return PNG or JPEG).
+- One image at a time (`maxConcurrency` 1), 10-minute timeout. A refused connection warns once
+  on the CLI with the address; every failed image returns `null` like the other providers.
+- `IMAGE_MODEL` is only a label for the forecast and `generation.json` (default `sd-server`).
+
 ## Factory
 
 Providers are created via factory from environment variables:
@@ -146,7 +159,9 @@ OLLAMA_BASE_URL=http://localhost:11434/v1  # Ollama only
 AI_CONCURRENCY=1     # Optional: parallel text requests (default OpenAI/Pollinations 5, Ollama 1)
 AI_TOKEN_LIMIT=32000 # Ollama only: batching budget, must fit the model's context
 
-IMAGE_PROVIDER=pollinations|openai|none
+IMAGE_PROVIDER=pollinations|openai|local|none
+IMAGE_BASE_URL=http://127.0.0.1:1234/v1  # local only
+IMAGE_SIZE=768                           # local only: longest side, aspect ratio kept
 IMAGE_API_KEY=xxx
 IMAGE_MODEL=gpt-image-1-mini|gpt-image-2.5-flare  # For OpenAI; flux|klein|zimage for Pollinations
 IMAGE_QUALITY=low|medium|high|auto  # OpenAI only, default: low

@@ -548,7 +548,7 @@ describe("estimateHydrationCost - variant colour images", () => {
         );
 
         expect(estimate.notes).toContain(
-            "Variant colour images need image editing (OpenAI); skipped with Pollinations."
+            "Variant colour images need image editing (OpenAI or local); skipped with Pollinations."
         );
     });
 });
@@ -618,6 +618,27 @@ describe("formatCostEstimate", () => {
         expect(estimate.notes).toContain(
             "Ollama runs locally: text costs $0, time depends on your machine."
         );
+    });
+
+    test("local images are $0 with a time note, variant edits included", () => {
+        const estimate = estimateHydrationCost(
+            createInput({
+                selection: {
+                    textProvider: "ollama",
+                    textModel: "qwen3.6:35b-a3b",
+                    imageProvider: "local",
+                    imageModel: "flux2-klein-4b",
+                },
+            })
+        );
+
+        expect(estimate.images.usd).toBe(0);
+        expect(estimate.totalUsd).toBe(0);
+        expect(estimate.notes).toContain(
+            "Local images cost $0 and take 15-70 s each on Apple Silicon (one at a time)."
+        );
+        expect(estimate.notes.join("\n")).not.toContain("priced like new images");
+        expect(formatCostEstimate(estimate).join("\n")).toContain("local / flux2-klein-4b");
     });
 });
 

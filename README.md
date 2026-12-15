@@ -96,7 +96,7 @@ AI_PROVIDER=pollinations                # Billed in pollen: enter.pollinations.a
 AI_API_KEY=sk_your_pollinations_key     # Secret key (sk_), pk_ app keys do not work
 # AI_PROVIDER=openai                    # Paid, fastest
 # AI_API_KEY=sk-your-openai-key
-# AI_PROVIDER=ollama                    # Local models, no key, no cost (text only)
+# AI_PROVIDER=ollama                    # Local models, no key, no cost (images: IMAGE_PROVIDER=local)
 
 # Shopware connection (required to sync data)
 SW_ENV_URL=http://localhost:8000
@@ -160,7 +160,7 @@ This creates a fresh single commit, cleans up all stale refs, and repackages the
 | -------------- | -------- | -------- | ----------------------- | ----------------------- |
 | `pollinations` | `sk_*`   | Parallel | Parallel (pollen)       | Low cost, many models   |
 | `openai`       | `sk-...` | Parallel | Paid (gpt-image-1-mini) | Production, high volume |
-| `ollama`       | none     | Local    | None (text only)        | Offline, no cost        |
+| `ollama`       | none     | Local    | `IMAGE_PROVIDER=local`  | Offline, no cost        |
 
 > GitHub Models (`AI_PROVIDER=github-models`) was [retired on July 30, 2026](https://github.blog/changelog/2026-07-30-github-models-is-now-retired/). The generator now stops with a hint to switch providers if it is still set.
 
@@ -183,15 +183,16 @@ No `IMAGE_PROVIDER` or `IMAGE_API_KEY` needed: images use the same key.
 > when `AI_API_KEY` or `IMAGE_API_KEY` is a `pk_` key. Requests without a key are rejected
 > too, so Pollinations images without a secret key are disabled.
 
-### Ollama (local models)
+### Local models (Ollama + stable-diffusion.cpp)
 
-Runs text generation on your own machine with [Ollama](https://ollama.com): no key, no cost,
-no images. See **[docs/ollama.md](docs/ollama.md)** for models, context size and speed.
+Runs text generation on your own machine with [Ollama](https://ollama.com), and images with
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (`sd-server`, FLUX.2 Klein 4B):
+no key, no cost. See **[docs/ollama.md](docs/ollama.md)** for setup, models, context size and speed.
 
 ```env
 AI_PROVIDER=ollama
 AI_MODEL=qwen3.6:35b-a3b  # Any model from "ollama list"
-IMAGE_PROVIDER=none       # Or openai / pollinations with IMAGE_API_KEY
+IMAGE_PROVIDER=local      # sd-server at IMAGE_BASE_URL (default http://127.0.0.1:1234/v1); or none
 ```
 
 ### OpenAI

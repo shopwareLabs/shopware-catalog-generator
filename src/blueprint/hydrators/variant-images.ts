@@ -40,7 +40,7 @@ export type VariantImageViews = "all" | "cover";
 export const SHADE_VIEW_SEPARATOR = "--";
 
 export const NO_EDIT_SUPPORT_WARNING =
-    "Colour images need image editing (OpenAI). This image provider cannot recolour an " +
+    "Colour images need image editing (OpenAI or local). This image provider cannot recolour an " +
     "existing image, so variants use the parent images.";
 
 export interface VariantImageTask {

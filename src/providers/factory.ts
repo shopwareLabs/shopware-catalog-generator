@@ -10,9 +10,11 @@ import type {
 import {
     AI_PROVIDER_TYPES,
     DEFAULT_POLLINATIONS_IMAGE_MODEL,
+    IMAGE_PROVIDER_TYPES,
     PROVIDER_DEFAULTS,
 } from "../types/index.js";
 import { logger } from "../utils/index.js";
+import { DEFAULT_LOCAL_IMAGE_MODEL, LocalImageProvider } from "./local-image-provider.js";
 import { NoOpImageProvider } from "./noop-provider.js";
 import { OllamaTextProvider } from "./ollama-provider.js";
 import { OpenAIImageProvider, OpenAITextProvider } from "./openai-provider.js";
@@ -36,11 +38,25 @@ export function providerConfigFromEnv(): ProviderConfig {
         ollamaBaseUrl: process.env.OLLAMA_BASE_URL,
         textConcurrency: parsePositiveInteger(process.env.AI_CONCURRENCY, "AI_CONCURRENCY"),
         textTokenLimit: parsePositiveInteger(process.env.AI_TOKEN_LIMIT, "AI_TOKEN_LIMIT"),
-        imageProvider: process.env.IMAGE_PROVIDER as ImageProviderType | undefined,
+        imageProvider: parseImageProvider(process.env.IMAGE_PROVIDER),
         imageApiKey: process.env.IMAGE_API_KEY,
         imageModel: process.env.IMAGE_MODEL,
         imageQuality: process.env.IMAGE_QUALITY,
+        imageBaseUrl: process.env.IMAGE_BASE_URL,
+        imageSize: parsePositiveInteger(process.env.IMAGE_SIZE, "IMAGE_SIZE"),
     };
+}
+
+/** Validate IMAGE_PROVIDER; undefined when unset (auto-detect from AI_PROVIDER) */
+export function parseImageProvider(value: string | undefined): ImageProviderType | undefined {
+    if (!value) return undefined;
+    const provider = IMAGE_PROVIDER_TYPES.find((type) => type === value);
+    if (!provider) {
+        throw new Error(
+            `Unknown IMAGE_PROVIDER "${value}". Use one of: ${IMAGE_PROVIDER_TYPES.join(", ")}.`
+        );
+    }
+    return provider;
 }
 
 /** Whole number >= 1 from an env var, undefined when unset */
@@ -100,6 +116,15 @@ export function resolveModelSelection(config: ProviderConfig): ModelSelection {
             imageProvider,
             imageModel: config.imageModel || "gpt-image-1-mini",
             imageQuality: config.imageQuality || "low",
+        };
+    }
+
+    if (imageProvider === "local") {
+        return {
+            textProvider,
+            textModel,
+            imageProvider,
+            imageModel: config.imageModel || DEFAULT_LOCAL_IMAGE_MODEL,
         };
     }
 
@@ -251,6 +276,12 @@ function createImageProvider(config: ProviderConfig): ImageProvider {
 
         case "pollinations":
             return createPollinationsImageProvider(config);
+
+        case "local":
+            return new LocalImageProvider({
+                baseUrl: config.imageBaseUrl,
+                size: config.imageSize,
+            });
 
         case "none":
             return new NoOpImageProvider();

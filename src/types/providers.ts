@@ -94,8 +94,16 @@ export const AI_PROVIDER_TYPES: readonly AIProviderType[] = ["openai", "pollinat
 /** Default Pollinations image model (flux.1-schnell) */
 export const DEFAULT_POLLINATIONS_IMAGE_MODEL = "flux";
 
-/** Supported image providers */
-export type ImageProviderType = "openai" | "pollinations" | "none";
+/** Supported image providers ("local": stable-diffusion.cpp sd-server or another OpenAI-style images API) */
+export type ImageProviderType = "openai" | "pollinations" | "local" | "none";
+
+/** Valid IMAGE_PROVIDER values */
+export const IMAGE_PROVIDER_TYPES: readonly ImageProviderType[] = [
+    "openai",
+    "pollinations",
+    "local",
+    "none",
+];
 
 /** Provider configuration from environment variables */
 export interface ProviderConfig {
@@ -128,6 +136,12 @@ export interface ProviderConfig {
 
     /** Override image quality (low, medium, high, auto) — only affects OpenAI GPT image models */
     imageQuality?: string;
+
+    /** Local image server endpoint (IMAGE_BASE_URL), local images only */
+    imageBaseUrl?: string;
+
+    /** Longest image side in pixels (IMAGE_SIZE), local images only */
+    imageSize?: number;
 }
 
 /** Provider defaults for each AI provider type */
