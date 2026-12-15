@@ -127,11 +127,9 @@ describe("OpenAI SDK compatibility", () => {
     );
 
     test("sends chat messages, configured model, and authentication to a custom endpoint", async () => {
-        const provider = new OpenAITextProvider(
-            "test-key",
-            "test-model",
-            "https://ai.example.test/v1"
-        );
+        const provider = new OpenAITextProvider("test-key", "test-model", {
+            baseUrl: "https://ai.example.test/v1",
+        });
         const messages = [
             { role: "system", content: "Generate catalog content" },
             { role: "user", content: "Describe a product" },
@@ -310,7 +308,9 @@ afterAll(() => {
 });
 
 function createProvider(model?: string): OpenAITextProvider {
-    return new OpenAITextProvider("sk-test", model, `http://localhost:${usageServer.port}/v1`);
+    return new OpenAITextProvider("sk-test", model, {
+        baseUrl: `http://localhost:${usageServer.port}/v1`,
+    });
 }
 
 describe("OpenAITextProvider token usage", () => {

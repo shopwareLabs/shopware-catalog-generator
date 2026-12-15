@@ -529,7 +529,11 @@ function priceImageItems(
 // Pricing
 // =============================================================================
 
+/** Ollama runs on the local machine */
+const LOCAL_TEXT_PRICE: TextModelPrice = { inputPerMillion: 0, outputPerMillion: 0 };
+
 function lookupTextPrice(selection: ModelSelection): TextModelPrice | null {
+    if (selection.textProvider === "ollama") return LOCAL_TEXT_PRICE;
     if (selection.textProvider !== "openai") return null;
     return OPENAI_TEXT_PRICES[stripSnapshotDate(selection.textModel)] ?? null;
 }
@@ -590,6 +594,10 @@ const PROVIDER_AND_SCOPE_NOTES: CostNote[] = [
     {
         applies: ({ selection }) => selection.textProvider === "pollinations",
         text: () => "Pollinations text is billed in pollen; check enter.pollinations.ai.",
+    },
+    {
+        applies: ({ selection }) => selection.textProvider === "ollama",
+        text: () => "Ollama runs locally: text costs $0, time depends on your machine.",
     },
     {
         applies: ({ selection }) =>

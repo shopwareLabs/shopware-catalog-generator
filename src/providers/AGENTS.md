@@ -56,6 +56,7 @@ Providers may ignore `width`/`height` if they use fixed sizes or prefer their ow
 | --------------------- | -------------- | -------------- | ----------------------------- |
 | OpenAI                | `openai`       | 5              | High rate limits              |
 | Pollinations (sk\_\*) | `pollinations` | 5              | Limits per model, 429 retried |
+| Ollama (local)        | `ollama`       | 1              | No key, `AI_CONCURRENCY`      |
 
 ### Image Providers
 
@@ -93,6 +94,24 @@ Providers may ignore `width`/`height` if they use fixed sizes or prefer their ow
 | gpt-image-1-mini | $0.006 | $0.015 | $0.052 |
 | gpt-image-1.5    | $0.011 | $0.019 | $0.065 |
 
+All three text providers extend `OpenAICompatibleTextProvider` (`openai-compatible-provider.ts`):
+one chat completions call with strict Zod structured outputs, token usage counting
+(`getUsage()`), extra request fields (`reasoning_effort`) and an error hook (`mapError`) for
+provider tips. `AI_CONCURRENCY` overrides `maxConcurrency` for every text provider.
+
+**Ollama Notes:**
+
+- OpenAI-compatible endpoint `OLLAMA_BASE_URL` (default `http://localhost:11434/v1`), no key.
+- Always sends `reasoning_effort: "none"` (Ollama maps it to `think: false`). Thinking made
+  qwen3.6 ~3.5x slower with no better JSON.
+- `maxConcurrency` defaults to 1: Ollama answers one request at a time unless the server runs
+  with `OLLAMA_NUM_PARALLEL`. Set `AI_CONCURRENCY` to the same value.
+- `tokenLimit` defaults to 32000 (`AI_TOKEN_LIMIT`). The context size cannot be set through the
+  OpenAI API; it comes from `OLLAMA_CONTEXT_LENGTH` or a Modelfile. Longer prompts are cut silently.
+- No images: Ollama rejects image generation models, so images default to `none`.
+- "Connection error." and "404 model not found" are rethrown with a hint (`describeOllamaError`).
+- The cost forecast prices Ollama text at $0.
+
 ## Factory
 
 Providers are created via factory from environment variables:
@@ -105,7 +124,7 @@ const { text, image } = createProvidersFromEnv();
 
 ## Environment Variables
 
-All providers require an API key. Pollinations needs a **secret key** (`sk_`) from
+Hosted providers need an API key (Ollama does not). Pollinations needs a **secret key** (`sk_`) from
 [enter.pollinations.ai/keys](https://enter.pollinations.ai/keys), for text and images:
 
 - Text and images are billed in pollen (account balance or the key's budget).
@@ -118,9 +137,12 @@ All providers require an API key. Pollinations needs a **secret key** (`sk_`) fr
 - The image key is sent as `Authorization: Bearer`, never as `?key=` (URLs end up in logs).
 
 ```env
-AI_PROVIDER=pollinations|openai   # github-models was retired 2026-07-30 and now throws
-AI_API_KEY=xxx  # Required for all providers
-AI_MODEL=gpt-6-luna  # OpenAI default; optional override
+AI_PROVIDER=pollinations|openai|ollama   # github-models was retired 2026-07-30 and now throws
+AI_API_KEY=xxx  # Required for all providers except ollama
+AI_MODEL=gpt-6-luna  # OpenAI default; optional override (Ollama: gemma4:26b)
+OLLAMA_BASE_URL=http://localhost:11434/v1  # Ollama only
+AI_CONCURRENCY=1     # Optional: parallel text requests (default OpenAI/Pollinations 5, Ollama 1)
+AI_TOKEN_LIMIT=32000 # Ollama only: batching budget, must fit the model's context
 
 IMAGE_PROVIDER=pollinations|openai|none
 IMAGE_API_KEY=xxx
@@ -157,7 +179,7 @@ case "my-provider":
 3. Add type to `AIProviderType` in `src/types/providers.ts`:
 
 ```typescript
-export type AIProviderType = "openai" | "pollinations" | "my-provider";
+export type AIProviderType = "openai" | "pollinations" | "ollama" | "my-provider";
 ```
 
 4. Export from `src/providers/index.ts`

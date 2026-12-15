@@ -565,6 +565,15 @@ describe("priceTokenUsage", () => {
         expect(usd).toBeCloseTo(0.1 + 0.5, 10);
     });
 
+    test("local Ollama text costs nothing", () => {
+        const usd = priceTokenUsage(
+            { textProvider: "ollama", textModel: "gemma4:26b", imageProvider: "none" },
+            { calls: 3, inputTokens: 50_000, outputTokens: 9_000, reasoningTokens: 0 }
+        );
+
+        expect(usd).toBe(0);
+    });
+
     test("returns null for providers without price data", () => {
         const usd = priceTokenUsage(
             { ...OPENAI_SELECTION, textProvider: "pollinations", textModel: "openai" },
@@ -591,6 +600,24 @@ describe("formatCostEstimate", () => {
         );
 
         expect(formatCostEstimate(estimate).join("\n")).toContain("unknown (no price data)");
+    });
+
+    test("Ollama text is $0 with a local note", () => {
+        const estimate = estimateHydrationCost(
+            createInput({
+                selection: {
+                    textProvider: "ollama",
+                    textModel: "gemma4:26b",
+                    imageProvider: "none",
+                },
+            })
+        );
+
+        expect(estimate.text.usd).toBe(0);
+        expect(estimate.totalUsd).toBe(0);
+        expect(estimate.notes).toContain(
+            "Ollama runs locally: text costs $0, time depends on your machine."
+        );
     });
 });
 

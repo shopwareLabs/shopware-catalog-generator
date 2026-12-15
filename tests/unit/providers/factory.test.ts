@@ -6,9 +6,12 @@ import type { LogOptions } from "../../../src/utils/index.js";
 import {
     createProviders,
     parseAIProvider,
+    parsePositiveInteger,
+    providerConfigFromEnv,
     resolveModelSelection,
 } from "../../../src/providers/factory.js";
 import { NoOpImageProvider } from "../../../src/providers/noop-provider.js";
+import { OllamaTextProvider } from "../../../src/providers/ollama-provider.js";
 import { OpenAIImageProvider } from "../../../src/providers/openai-provider.js";
 import { PollinationsImageProvider } from "../../../src/providers/pollinations-provider.js";
 import { DEFAULT_POLLINATIONS_IMAGE_MODEL } from "../../../src/types/index.js";
@@ -217,6 +220,7 @@ describe("parseAIProvider", () => {
     test("accepts supported providers", () => {
         expect(parseAIProvider("openai")).toBe("openai");
         expect(parseAIProvider("pollinations")).toBe("pollinations");
+        expect(parseAIProvider("ollama")).toBe("ollama");
     });
 
     test("explains that GitHub Models is retired", () => {
@@ -233,5 +237,125 @@ describe("PollinationsImageProvider", () => {
         expect(new PollinationsImageProvider("sk_x")).toMatchObject({
             model: DEFAULT_POLLINATIONS_IMAGE_MODEL,
         });
+    });
+});
+
+describe("Ollama", () => {
+    afterEach(() => {
+        mock.restore();
+    });
+
+    test("needs no API key and disables images by default", () => {
+        const { image } = createImage({ aiProvider: "ollama" });
+        expect(image).toBeInstanceOf(NoOpImageProvider);
+        expect(resolveModelSelection({ aiProvider: "ollama" })).toEqual({
+            textProvider: "ollama",
+            textModel: "gemma4:26b",
+            imageProvider: "none",
+        });
+    });
+
+    test("runs one request at a time with the default batching budget", () => {
+        recordInfos([]);
+        const { text } = createProviders({ aiProvider: "ollama" });
+        expect(text).toBeInstanceOf(OllamaTextProvider);
+        expect(text).toMatchObject({
+            name: "ollama",
+            maxConcurrency: 1,
+            isSequential: true,
+            tokenLimit: 32000,
+        });
+    });
+
+    test("takes concurrency and token limit overrides", () => {
+        recordInfos([]);
+        const { text } = createProviders({
+            aiProvider: "ollama",
+            textModel: "qwen3.6:35b-a3b",
+            textConcurrency: 2,
+            textTokenLimit: 60000,
+        });
+        expect(text).toMatchObject({ maxConcurrency: 2, isSequential: false, tokenLimit: 60000 });
+    });
+
+    test("an image provider with a key still works next to Ollama text", () => {
+        const { image } = createImage({
+            aiProvider: "ollama",
+            imageProvider: "pollinations",
+            imageApiKey: "sk_img",
+        });
+        expect(image).toBeInstanceOf(PollinationsImageProvider);
+    });
+});
+
+describe("AI_CONCURRENCY for hosted providers", () => {
+    afterEach(() => {
+        mock.restore();
+    });
+
+    test("overrides the default concurrency", () => {
+        recordInfos([]);
+        const config: ProviderConfig = {
+            aiProvider: "openai",
+            apiKey: "sk-test",
+            imageProvider: "none",
+        };
+        expect(createProviders(config).text.maxConcurrency).toBe(5);
+        expect(createProviders({ ...config, textConcurrency: 2 }).text.maxConcurrency).toBe(2);
+        const pollinations = createProviders({
+            aiProvider: "pollinations",
+            apiKey: "sk_test",
+            imageProvider: "none",
+            textConcurrency: 1,
+        }).text;
+        expect(pollinations).toMatchObject({ maxConcurrency: 1, isSequential: true });
+    });
+});
+
+describe("providerConfigFromEnv", () => {
+    const keys = ["AI_PROVIDER", "OLLAMA_BASE_URL", "AI_CONCURRENCY", "AI_TOKEN_LIMIT"] as const;
+    const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+
+    afterEach(() => {
+        for (const key of keys) {
+            if (saved[key] === undefined) delete process.env[key];
+            else process.env[key] = saved[key];
+        }
+    });
+
+    test("reads the Ollama endpoint, concurrency and token limit", () => {
+        process.env.AI_PROVIDER = "ollama";
+        process.env.OLLAMA_BASE_URL = "http://gpu-box:11434/v1";
+        process.env.AI_CONCURRENCY = "3";
+        process.env.AI_TOKEN_LIMIT = "60000";
+        expect(providerConfigFromEnv()).toMatchObject({
+            aiProvider: "ollama",
+            ollamaBaseUrl: "http://gpu-box:11434/v1",
+            textConcurrency: 3,
+            textTokenLimit: 60000,
+        });
+    });
+
+    test("rejects an invalid AI_CONCURRENCY", () => {
+        process.env.AI_CONCURRENCY = "0";
+        expect(() => providerConfigFromEnv()).toThrow(/AI_CONCURRENCY must be a whole number/);
+    });
+});
+
+describe("parsePositiveInteger", () => {
+    test("is undefined when unset or empty", () => {
+        expect(parsePositiveInteger(undefined, "X")).toBeUndefined();
+        expect(parsePositiveInteger(" ", "X")).toBeUndefined();
+    });
+
+    test("parses whole numbers of at least 1", () => {
+        expect(parsePositiveInteger("1", "X")).toBe(1);
+        expect(parsePositiveInteger("32000", "X")).toBe(32000);
+    });
+
+    test.each(["0", "-2", "1.5", "abc"])("rejects %s", (value) => {
+        expect(() => parsePositiveInteger(value, "AI_TOKEN_LIMIT")).toThrow(
+            `AI_TOKEN_LIMIT must be a whole number of at least 1, got "${value}".`
+        );
     });
 });

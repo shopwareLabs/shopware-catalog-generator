@@ -6,6 +6,8 @@ export {
     resolveModelSelection,
 } from "./factory.js";
 export { imagesEnabled, NoOpImageProvider } from "./noop-provider.js";
+export { OllamaTextProvider } from "./ollama-provider.js";
+export { OpenAICompatibleTextProvider } from "./openai-compatible-provider.js";
 export { OpenAIImageProvider, OpenAITextProvider } from "./openai-provider.js";
 export { PollinationsImageProvider, PollinationsTextProvider } from "./pollinations-provider.js";
 

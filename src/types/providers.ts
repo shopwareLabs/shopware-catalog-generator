@@ -86,10 +86,10 @@ export interface ImageProvider {
 }
 
 /** Supported AI providers */
-export type AIProviderType = "openai" | "pollinations";
+export type AIProviderType = "openai" | "pollinations" | "ollama";
 
 /** All supported AI provider values, for validating AI_PROVIDER */
-export const AI_PROVIDER_TYPES: readonly AIProviderType[] = ["openai", "pollinations"];
+export const AI_PROVIDER_TYPES: readonly AIProviderType[] = ["openai", "pollinations", "ollama"];
 
 /** Default Pollinations image model (flux.1-schnell) */
 export const DEFAULT_POLLINATIONS_IMAGE_MODEL = "flux";
@@ -102,8 +102,17 @@ export interface ProviderConfig {
     /** Main AI provider for text generation */
     aiProvider: AIProviderType;
 
-    /** API key for the AI provider (required for all providers) */
+    /** API key for the AI provider (required for all providers except Ollama) */
     apiKey?: string;
+
+    /** Ollama server endpoint (OLLAMA_BASE_URL) */
+    ollamaBaseUrl?: string;
+
+    /** Parallel text requests (AI_CONCURRENCY), overrides the provider default */
+    textConcurrency?: number;
+
+    /** Text batching budget in tokens (AI_TOKEN_LIMIT), Ollama only */
+    textTokenLimit?: number;
 
     /** Override the default text model */
     textModel?: string;
@@ -149,6 +158,16 @@ export const PROVIDER_DEFAULTS: Record<
         supportsImages: true,
         isSequential: false,
         requiresApiKey: true,
+        tokenLimit: 32000,
+    },
+    ollama: {
+        baseUrl: "http://localhost:11434/v1",
+        textModel: "gemma4:26b",
+        supportsImages: false,
+        isSequential: true,
+        requiresApiKey: false,
+        // Fits Ollama's 32k default context (24-48 GiB VRAM). Smaller machines get 4k and need
+        // OLLAMA_CONTEXT_LENGTH or a Modelfile, see docs/ollama.md.
         tokenLimit: 32000,
     },
 };

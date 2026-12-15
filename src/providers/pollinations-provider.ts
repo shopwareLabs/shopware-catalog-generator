@@ -1,17 +1,8 @@
-import type { z } from "zod";
+import type { ImageGenerationOptions, ImageProvider } from "../types/index.js";
 
-import OpenAI from "openai";
-import { zodResponseFormat } from "openai/helpers/zod";
-
-import type {
-    ChatMessage,
-    ImageGenerationOptions,
-    ImageProvider,
-    TextProvider,
-} from "../types/index.js";
-
-import { DEFAULT_POLLINATIONS_IMAGE_MODEL } from "../types/index.js";
+import { DEFAULT_POLLINATIONS_IMAGE_MODEL, PROVIDER_DEFAULTS } from "../types/index.js";
 import { logger } from "../utils/index.js";
+import { OpenAICompatibleTextProvider } from "./openai-compatible-provider.js";
 
 const BALANCE_TIP = [
     `\n💡 TIP: Your Pollinations account has insufficient pollen balance.`,
@@ -90,44 +81,24 @@ function logTextApiError(error: unknown): void {
 const POLLINATIONS_CONCURRENCY = 5;
 
 /** Pollinations.ai text generation provider (secret key from enter.pollinations.ai/keys) */
-export class PollinationsTextProvider implements TextProvider {
-    private readonly client: OpenAI;
-    private readonly model: string;
-
-    readonly isSequential = false;
-    readonly maxConcurrency = POLLINATIONS_CONCURRENCY;
-    readonly name = "pollinations";
-    readonly tokenLimit = 32000;
-
-    constructor(model: string = "openai", apiKey: string) {
-        this.client = new OpenAI({
+export class PollinationsTextProvider extends OpenAICompatibleTextProvider {
+    constructor(
+        model: string = PROVIDER_DEFAULTS.pollinations.textModel,
+        apiKey: string,
+        maxConcurrency: number = POLLINATIONS_CONCURRENCY
+    ) {
+        super({
+            name: "pollinations",
             apiKey,
-            baseURL: "https://gen.pollinations.ai/v1",
+            baseUrl: PROVIDER_DEFAULTS.pollinations.baseUrl,
+            model,
+            maxConcurrency,
+            tokenLimit: PROVIDER_DEFAULTS.pollinations.tokenLimit,
+            mapError: (error) => {
+                logTextApiError(error);
+                return error;
+            },
         });
-        this.model = model;
-    }
-
-    async generateCompletion(
-        messages: ChatMessage[],
-        schema?: z.ZodTypeAny,
-        schemaName?: string
-    ): Promise<string> {
-        const requestOptions: OpenAI.Chat.ChatCompletionCreateParams = {
-            messages: messages.map((m) => ({ role: m.role, content: m.content })),
-            model: this.model,
-        };
-
-        if (schema && schemaName) {
-            requestOptions.response_format = zodResponseFormat(schema, schemaName);
-        }
-
-        try {
-            const completion = await this.client.chat.completions.create(requestOptions);
-            return completion.choices[0]?.message.content || "";
-        } catch (error) {
-            logTextApiError(error);
-            throw error;
-        }
     }
 }
 
