@@ -91,7 +91,7 @@ export type AIProviderType = "openai" | "pollinations";
 /** All supported AI provider values, for validating AI_PROVIDER */
 export const AI_PROVIDER_TYPES: readonly AIProviderType[] = ["openai", "pollinations"];
 
-/** Default Pollinations image model (flux.1-schnell, free tier) */
+/** Default Pollinations image model (flux.1-schnell) */
 export const DEFAULT_POLLINATIONS_IMAGE_MODEL = "flux";
 
 /** Supported image providers */
@@ -147,7 +147,7 @@ export const PROVIDER_DEFAULTS: Record<
         textModel: "openai",
         imageModel: DEFAULT_POLLINATIONS_IMAGE_MODEL,
         supportsImages: true,
-        isSequential: true,
+        isSequential: false,
         requiresApiKey: true,
         tokenLimit: 32000,
     },

@@ -325,11 +325,10 @@ The architecture uses a 3-phase pipeline for faster generation:
 Historical estimates below predate the cost-focused GPT-6 Luna default. Luna was slower
 than GPT-4.1 in the [small live model benchmark](docs/model-benchmark-2026-09-23.md).
 
-| Provider              | Processing    | Time    |
-| --------------------- | ------------- | ------- |
-| OpenAI                | Parallel (5x) | ~5 min  |
-| Pollinations (sk\_\*) | Parallel (5x) | ~5 min  |
-| Pollinations (pk\_\*) | Sequential    | ~13 min |
+| Provider              | Processing    | Time   |
+| --------------------- | ------------- | ------ |
+| OpenAI                | Parallel (5x) | ~5 min |
+| Pollinations (sk\_\*) | Parallel (5x) | ~5 min |
 
 **Full hydration with images (~270 product + ~20 CMS + category banners):**
 
@@ -340,7 +339,6 @@ than GPT-4.1 in the [small live model benchmark](docs/model-benchmark-2026-09-23
 | OpenAI                | gpt-image-1.5    | medium  | Parallel (10x) | ~20-25 min |
 | Pollinations (sk\_\*) | flux             | -       | Parallel (5x)  | ~15-20 min |
 | Pollinations (sk\_\*) | zimage           | -       | Parallel (5x)  | ~10-15 min |
-| Pollinations (pk\_\*) | flux             | -       | Limited (2x)   | ~40-50 min |
 
 > All AI generation (text + images) happens in Phase 2 (hydration). Phase 3 only uploads cached data to Shopware, typically completing in 1-3 minutes.
 
@@ -607,11 +605,10 @@ Providers may ignore `width`/`height` if they use a fixed size or prefer their o
 
 **Provider concurrency settings:**
 
-| Provider              | maxConcurrency | Notes                           |
-| --------------------- | -------------- | ------------------------------- |
-| OpenAI                | 5              | High rate limits                |
-| Pollinations (sk\_\*) | 5              | Secret keys have no rate limits |
-| Pollinations (pk\_\*) | 1              | Sequential processing           |
+| Provider              | maxConcurrency | Notes                                          |
+| --------------------- | -------------- | ---------------------------------------------- |
+| OpenAI                | 5              | High rate limits                               |
+| Pollinations (sk\_\*) | 5              | Limits per model (images: 60/min), 429 retried |
 
 Factory in `providers/factory.ts` creates providers from env vars:
 
@@ -625,9 +622,14 @@ is an optional, higher-cost alternative. See [live benchmark](docs/model-benchma
 
 **Image provider auto-detection:** When `IMAGE_PROVIDER` is not set:
 
-- `pollinations` with `sk_*` key → Pollinations with key (parallel)
-- `pollinations` with `pk_*` key → Pollinations free tier (pollen preserved for text)
+- `pollinations` with `sk_*` key → Pollinations images with the same key
 - `openai` → OpenAI images (paid)
+
+Pollinations needs a secret key (`sk_*`) for text and images. `pk_*` keys are app keys for
+Pollinations' OAuth sign-in and get 401, so the factory throws when `AI_API_KEY` or
+`IMAGE_API_KEY` is one. Pollinations images without a secret key are disabled with a warning
+(requests without a key get 401 too). The image key goes in the `Authorization` header, never
+in the URL.
 
 ### Shopware Module
 
@@ -1218,8 +1220,8 @@ server.addTool({
 
 ```env
 # AI Provider — pick one:
-AI_PROVIDER=pollinations               # Free tier: enter.pollinations.ai (recommended)
-AI_API_KEY=pk_your_pollinations_key    # pk_ = free/sequential, sk_ = parallel
+AI_PROVIDER=pollinations               # Billed in pollen: enter.pollinations.ai/keys
+AI_API_KEY=sk_your_pollinations_key    # Secret key (sk_); pk_ app keys do not work
 # AI_PROVIDER=openai                   # Paid, fastest
 # AI_API_KEY=sk-your-openai-key
 
@@ -1232,8 +1234,8 @@ VARIANT_OPTIONS=3     # Options per other variant group (Size, Material, ...)
 MAX_VARIANTS=24       # Max variants per product
 PRODUCTS_PER_CATEGORY=30  # Max products per top-level category (blueprint create)
 VARIANT_IMAGE_VIEWS=all  # Colour images for every view, or "cover" (first view only, cheaper)
-IMAGE_PROVIDER=pollinations|openai|none  # Auto-detected: pk_ → free Pollinations
-IMAGE_API_KEY=xxx                        # Not needed for pk_ keys
+IMAGE_PROVIDER=pollinations|openai|none  # Auto-detected from AI_PROVIDER
+IMAGE_API_KEY=xxx                        # Pollinations: sk_ key, if AI_PROVIDER is not pollinations
 IMAGE_MODEL=gpt-image-1-mini  # Default; or gpt-image-2.5-flare, flux, klein, zimage
 IMAGE_QUALITY=low  # OpenAI only: low (fastest/cheapest), medium, high, auto
 
@@ -1409,7 +1411,7 @@ Forecasts text tokens, image count and USD cost for the next hydration run witho
 - Token counts are heuristics per call type (calibrated from real runs), see `src/blueprint/cost-estimator.ts`
 - Prices live in `src/fixtures/model-pricing.ts` (`PRICING_AS_OF`). Update them when OpenAI changes prices
 - Images already in the cache (CMS, theme) are not counted
-- Pollinations is billed in pollen, so it shows as "unknown". The keyless free tier shows as $0
+- Pollinations is billed in pollen, so it shows as "unknown"
 - Models without a price entry show as "unknown" instead of a guess
 
 ### Generate Options
@@ -1720,7 +1722,7 @@ const result = await executeWithRetry(() =>
 ```
 
 Exponential backoff: 10s → 20s → 40s → 80s → 160s, max 5 retries.
-Handles provider rate limits such as Pollinations pk_* keys.
+Handles provider rate limits such as Pollinations' per-model limits.
 
 ### Logging
 

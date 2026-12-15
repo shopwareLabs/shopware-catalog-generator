@@ -20,7 +20,6 @@ const OPENAI_SELECTION: ModelSelection = {
     imageProvider: "openai",
     imageModel: "gpt-image-1-mini",
     imageQuality: "low",
-    imageFreeTier: false,
 };
 
 function createProducts(count: number, branchId: string): ReturnType<typeof createTestProduct>[] {
@@ -192,7 +191,7 @@ describe("estimateHydrationCost", () => {
         expect(estimate.notes.join(" ")).toContain("some-future-model");
     });
 
-    test("Pollinations free tier images cost nothing", () => {
+    test("Pollinations text and images are billed in pollen (unknown USD)", () => {
         const estimate = estimateHydrationCost(
             createInput({
                 selection: {
@@ -200,12 +199,11 @@ describe("estimateHydrationCost", () => {
                     textModel: "openai",
                     imageProvider: "pollinations",
                     imageModel: "flux",
-                    imageFreeTier: true,
                 },
             })
         );
 
-        expect(estimate.images.usd).toBe(0);
+        expect(estimate.images.usd).toBeNull();
         expect(estimate.text.usd).toBeNull();
     });
 
@@ -239,13 +237,12 @@ describe("estimateHydrationCost - image unit price", () => {
         expect(unitPrice({ imageModel: "gpt-image-1-mini-2025-10-06" })).toBe(0.006);
     });
 
-    test("is free without images and on the Pollinations free tier", () => {
+    test("is free without images", () => {
         expect(unitPrice({ imageProvider: "none" })).toBe(0);
-        expect(unitPrice({ imageProvider: "pollinations", imageFreeTier: true })).toBe(0);
     });
 
-    test("is unknown for Pollinations with a key and without an image model", () => {
-        expect(unitPrice({ imageProvider: "pollinations", imageFreeTier: false })).toBeNull();
+    test("is unknown for Pollinations and without an image model", () => {
+        expect(unitPrice({ imageProvider: "pollinations" })).toBeNull();
         expect(unitPrice({ imageModel: undefined })).toBeNull();
     });
 });
@@ -283,17 +280,12 @@ describe("estimateHydrationCost - notes", () => {
         expect(notesFor({ pendingImages }).join(" ")).not.toContain("counted in full");
     });
 
-    test("notes pollen billing for Pollinations text and keyed images", () => {
-        const notes = notesFor({ selection: { ...pollinations, imageFreeTier: false } });
+    test("notes pollen billing for Pollinations text and images", () => {
+        const notes = notesFor({ selection: pollinations });
         expect(notes).toContain(
             "Pollinations text is billed in pollen; check enter.pollinations.ai."
         );
-        expect(notes).toContain("Pollinations images with a key are billed in pollen.");
-    });
-
-    test("does not note pollen for free tier Pollinations images", () => {
-        const notes = notesFor({ selection: { ...pollinations, imageFreeTier: true } });
-        expect(notes).not.toContain("Pollinations images with a key are billed in pollen.");
+        expect(notes).toContain("Pollinations images are billed in pollen.");
     });
 
     test("notes an OpenAI image model without price data", () => {
@@ -551,7 +543,6 @@ describe("estimateHydrationCost - variant colour images", () => {
                     ...OPENAI_SELECTION,
                     imageProvider: "pollinations",
                     imageModel: "flux",
-                    imageFreeTier: true,
                 },
             })
         );

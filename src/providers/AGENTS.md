@@ -52,11 +52,10 @@ Providers may ignore `width`/`height` if they use fixed sizes or prefer their ow
 
 ### Text Providers
 
-| Provider              | Name           | maxConcurrency | Notes                           |
-| --------------------- | -------------- | -------------- | ------------------------------- |
-| OpenAI                | `openai`       | 5              | High rate limits                |
-| Pollinations (sk\_\*) | `pollinations` | 5              | Secret keys have no rate limits |
-| Pollinations (pk\_\*) | `pollinations` | 1              | Sequential processing           |
+| Provider              | Name           | maxConcurrency | Notes                         |
+| --------------------- | -------------- | -------------- | ----------------------------- |
+| OpenAI                | `openai`       | 5              | High rate limits              |
+| Pollinations (sk\_\*) | `pollinations` | 5              | Limits per model, 429 retried |
 
 ### Image Providers
 
@@ -64,7 +63,6 @@ Providers may ignore `width`/`height` if they use fixed sizes or prefer their ow
 | --------------------- | -------------- | ----------------- | -------------- | ---------------------- |
 | OpenAI                | `openai`       | gpt-image-1-mini  | 10             | Cost-focused default   |
 | Pollinations (sk\_\*) | `pollinations` | flux/klein/zimage | 5              | Direct base64 response |
-| Pollinations (pk\_\*) | `pollinations` | flux/klein/zimage | 2              | Limited parallelism    |
 | Noop                  | `none`         | -                 | 1              | Disabled (no images)   |
 
 **OpenAI Image Notes:**
@@ -107,7 +105,17 @@ const { text, image } = createProvidersFromEnv();
 
 ## Environment Variables
 
-All providers require an API key. Get a Pollinations key at [enter.pollinations.ai](https://enter.pollinations.ai).
+All providers require an API key. Pollinations needs a **secret key** (`sk_`) from
+[enter.pollinations.ai/keys](https://enter.pollinations.ai/keys), for text and images:
+
+- Text and images are billed in pollen (account balance or the key's budget).
+  `GET https://gen.pollinations.ai/account/key` and `/account/balance` show the key and balance
+  without generating anything.
+- `pk_` keys are app keys (OAuth client ID of Pollinations Pay). Requests with one get 401, so
+  the factory throws when `AI_API_KEY` or `IMAGE_API_KEY` starts with `pk_`.
+- Requests without a key get 401 too. Pollinations images without a secret key are disabled
+  with a warning (`NoOpImageProvider`).
+- The image key is sent as `Authorization: Bearer`, never as `?key=` (URLs end up in logs).
 
 ```env
 AI_PROVIDER=pollinations|openai   # github-models was retired 2026-07-30 and now throws
@@ -162,4 +170,4 @@ The application uses `executeWithRetry()` for automatic retry on 429 errors:
 
 - Exponential backoff: 10s → 20s → 40s → 80s → 160s
 - Max 5 retries
-- Handles provider rate limits (e.g. Pollinations pk_* keys)
+- Handles provider rate limits (e.g. Pollinations' per-model limits)

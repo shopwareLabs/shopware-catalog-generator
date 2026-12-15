@@ -65,7 +65,7 @@ describe("createProviders image provider", () => {
     test("an explicit OpenAI image provider falls back to the main key", () => {
         const { image, warns } = createImage({
             aiProvider: "pollinations",
-            apiKey: "pk_x",
+            apiKey: "sk_x",
             imageProvider: "openai",
             imageApiKey: "",
         });
@@ -86,12 +86,12 @@ describe("createProviders image provider", () => {
     test("Pollinations uses an explicit image key without a log line", () => {
         const { image, infos } = createImage({
             aiProvider: "pollinations",
-            apiKey: "pk_main",
-            imageApiKey: "pk_img",
+            apiKey: "sk_main",
+            imageApiKey: "sk_img",
             imageModel: "klein",
         });
         expect(image).toBeInstanceOf(PollinationsImageProvider);
-        expect(image).toMatchObject({ apiKey: "pk_img", model: "klein" });
+        expect(image).toMatchObject({ apiKey: "sk_img", model: "klein" });
         expect(infos).toEqual([]);
     });
 
@@ -101,24 +101,30 @@ describe("createProviders image provider", () => {
         expect(infos).toEqual([]);
     });
 
-    test("Pollinations keeps pk_ keys for text and uses the free tier", () => {
-        const { image, infos } = createImage({ aiProvider: "pollinations", apiKey: "pk_main" });
-        expect(image).toMatchObject({ apiKey: "" });
-        expect(infos).toEqual([
-            "Using Pollinations free image generation (pk_ key preserved for text)",
-        ]);
+    test("Pollinations app keys (pk_) fail before the first request", () => {
+        expect(() => createImage({ aiProvider: "pollinations", apiKey: "pk_main" })).toThrow(
+            "AI_API_KEY is a Pollinations app key (pk_)"
+        );
+        expect(() =>
+            createImage({
+                aiProvider: "openai",
+                apiKey: "sk-openai",
+                imageProvider: "pollinations",
+                imageApiKey: "pk_img",
+            })
+        ).toThrow("IMAGE_API_KEY is a Pollinations app key (pk_)");
     });
 
-    test("Pollinations images with another main key use the free tier", () => {
-        const { image, infos } = createImage({
+    test("Pollinations images without a secret key are disabled with a warning", () => {
+        const { image, warns } = createImage({
             aiProvider: "openai",
             apiKey: "sk-openai",
             imageProvider: "pollinations",
         });
-        expect(image).toBeInstanceOf(PollinationsImageProvider);
-        expect(image).toMatchObject({ apiKey: "" });
-        expect(infos).toEqual([
-            "Using Pollinations free image generation (no image API key needed)",
+        expect(image).toBeInstanceOf(NoOpImageProvider);
+        expect(warns).toEqual([
+            "Pollinations images need a secret key (sk_). Set IMAGE_API_KEY or " +
+                "IMAGE_PROVIDER=none. Images are disabled.",
         ]);
     });
 
@@ -142,7 +148,6 @@ describe("resolveModelSelection", () => {
             imageProvider: "openai",
             imageModel: "gpt-image-1-mini",
             imageQuality: "low",
-            imageFreeTier: false,
         });
     });
 
@@ -177,29 +182,29 @@ describe("resolveModelSelection", () => {
         expect(selection.imageModel).toBeUndefined();
     });
 
-    test("Pollinations sk_ keys use paid images, pk_ keys use the free tier", () => {
+    test("Pollinations images need a secret key", () => {
         const secret = resolveModelSelection({ aiProvider: "pollinations", apiKey: "sk_abc" });
-        const publishable = resolveModelSelection({ aiProvider: "pollinations", apiKey: "pk_abc" });
+        const appKey = resolveModelSelection({ aiProvider: "pollinations", apiKey: "pk_abc" });
+        const noKey = resolveModelSelection({ aiProvider: "pollinations" });
 
-        expect(secret.imageFreeTier).toBe(false);
-        expect(publishable.imageFreeTier).toBe(true);
-        expect(publishable.imageModel).toBe("flux");
+        expect(secret.imageProvider).toBe("pollinations");
+        expect(secret.imageModel).toBe(DEFAULT_POLLINATIONS_IMAGE_MODEL);
+        expect(appKey.imageProvider).toBe("none");
+        expect(noKey.imageProvider).toBe("none");
+        expect(noKey.imageModel).toBeUndefined();
     });
 
-    test("an explicit image API key makes Pollinations images keyed", () => {
+    test("an explicit image API key enables Pollinations images", () => {
         const selection = resolveModelSelection({
-            aiProvider: "pollinations",
-            apiKey: "pk_abc",
+            aiProvider: "openai",
+            apiKey: "sk-openai",
+            imageProvider: "pollinations",
             imageApiKey: "sk_img",
+            imageModel: "zimage",
         });
 
-        expect(selection.imageFreeTier).toBe(false);
-    });
-
-    test("Pollinations images default to the shared default model", () => {
-        const selection = resolveModelSelection({ aiProvider: "pollinations" });
-
-        expect(selection.imageModel).toBe(DEFAULT_POLLINATIONS_IMAGE_MODEL);
+        expect(selection.imageProvider).toBe("pollinations");
+        expect(selection.imageModel).toBe("zimage");
     });
 });
 
@@ -225,7 +230,7 @@ describe("parseAIProvider", () => {
 
 describe("PollinationsImageProvider", () => {
     test("uses the same default model as the factory", () => {
-        expect(new PollinationsImageProvider()).toMatchObject({
+        expect(new PollinationsImageProvider("sk_x")).toMatchObject({
             model: DEFAULT_POLLINATIONS_IMAGE_MODEL,
         });
     });

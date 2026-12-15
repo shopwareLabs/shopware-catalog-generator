@@ -12,59 +12,21 @@ import { DEFAULT_POLLINATIONS_IMAGE_MODEL } from "../../../src/types/index.js";
 import { logger } from "../../../src/utils/index.js";
 
 describe("PollinationsTextProvider", () => {
-    describe("constructor", () => {
-        test("uses default model with pk key", () => {
-            const provider = new PollinationsTextProvider("openai", "pk_test123");
-            expect(provider.name).toBe("pollinations");
-        });
-
-        test("uses custom model when specified", () => {
-            const provider = new PollinationsTextProvider("gpt-4o", "pk_test123");
-            expect(provider.name).toBe("pollinations");
-        });
-
-        test("is sequential with pk_* key", () => {
-            const provider = new PollinationsTextProvider("openai", "pk_test123");
-            expect(provider.isSequential).toBe(true);
-            expect(provider.maxConcurrency).toBe(1);
-        });
-
-        test("is parallel with sk_* key", () => {
-            const provider = new PollinationsTextProvider("openai", "sk_test123");
-            expect(provider.isSequential).toBe(false);
-            expect(provider.maxConcurrency).toBe(5);
-        });
-
-        test("has correct token limit", () => {
-            const provider = new PollinationsTextProvider("openai", "pk_test123");
-            expect(provider.tokenLimit).toBe(32000);
-        });
+    test("runs requests in parallel with the token limit", () => {
+        const provider = new PollinationsTextProvider("openai", "sk_test123");
+        expect(provider.name).toBe("pollinations");
+        expect(provider.isSequential).toBe(false);
+        expect(provider.maxConcurrency).toBe(5);
+        expect(provider.tokenLimit).toBe(32000);
     });
 });
 
 describe("PollinationsImageProvider", () => {
-    describe("constructor", () => {
-        test("uses default model when not specified", () => {
-            const provider = new PollinationsImageProvider("pk_test123");
-            expect(provider.name).toBe("pollinations");
-        });
-
-        test("uses custom model when specified", () => {
-            const provider = new PollinationsImageProvider("pk_test123", "flux");
-            expect(provider.name).toBe("pollinations");
-        });
-
-        test("is sequential with pk_* key", () => {
-            const provider = new PollinationsImageProvider("pk_test123");
-            expect(provider.isSequential).toBe(true);
-            expect(provider.maxConcurrency).toBe(2);
-        });
-
-        test("is parallel with sk_* key", () => {
-            const provider = new PollinationsImageProvider("sk_test123");
-            expect(provider.isSequential).toBe(false);
-            expect(provider.maxConcurrency).toBe(5);
-        });
+    test("runs requests in parallel", () => {
+        const provider = new PollinationsImageProvider("sk_test123");
+        expect(provider.name).toBe("pollinations");
+        expect(provider.isSequential).toBe(false);
+        expect(provider.maxConcurrency).toBe(5);
     });
 });
 
@@ -203,31 +165,30 @@ describe("PollinationsTextProvider.generateCompletion", () => {
         const logs = captureLogs();
         respondWith(jsonResponse(402, { error: { message: "Payment needed" } }));
 
-        const provider = new PollinationsTextProvider("openai", "pk_x");
+        const provider = new PollinationsTextProvider("openai", "sk_x");
         await expect(provider.generateCompletion(messages)).rejects.toThrow();
 
         expect(logs.errors[0]).toBe("\n❌ Pollinations AI text generation failed");
         expect(logs.errors[1]?.startsWith("   Error: ")).toBe(true);
         expect(logs.infos).toEqual([
             BALANCE_TIP,
-            "   Top up your balance at https://enter.pollinations.ai",
-            "   Or switch to a secret key (sk_*) which has no balance constraints.",
+            "   Top up your balance or raise the key's budget at https://enter.pollinations.ai",
             "",
         ]);
-        expect(logs.infoCli).toEqual([true, true, true, false]);
+        expect(logs.infoCli).toEqual([true, true, false]);
     });
 
     test("explains a 401 authentication error", async () => {
         const logs = captureLogs();
         respondWith(jsonResponse(401, { error: { message: "nope" } }));
 
-        const provider = new PollinationsTextProvider("openai", "pk_x");
+        const provider = new PollinationsTextProvider("openai", "sk_x");
         await expect(provider.generateCompletion(messages)).rejects.toThrow();
 
         expect(logs.infos).toEqual([
             AUTH_TIP,
-            "   Check your AI_API_KEY in .env is correct.",
-            "   Get a key at https://enter.pollinations.ai",
+            "   Check your AI_API_KEY in .env is a secret key (sk_).",
+            "   Create one at https://enter.pollinations.ai/keys",
             "",
         ]);
     });
@@ -236,7 +197,7 @@ describe("PollinationsTextProvider.generateCompletion", () => {
         const logs = captureLogs();
         rejectCompletion(Object.assign(new Error("Too many"), { status: 429 }));
 
-        const provider = new PollinationsTextProvider("openai", "pk_x");
+        const provider = new PollinationsTextProvider("openai", "sk_x");
         await expect(provider.generateCompletion(messages)).rejects.toThrow();
 
         expect(logs.errors).toEqual([
@@ -270,7 +231,7 @@ describe("PollinationsTextProvider.generateCompletion", () => {
         for (const [error, firstInfo] of cases) {
             const logs = captureLogs();
             rejectCompletion(error);
-            const provider = new PollinationsTextProvider("openai", "pk_x");
+            const provider = new PollinationsTextProvider("openai", "sk_x");
             await expect(provider.generateCompletion(messages)).rejects.toBe(error);
             expect([String(error), logs.infos[0]]).toEqual([String(error), firstInfo]);
             mock.restore();
@@ -281,7 +242,7 @@ describe("PollinationsTextProvider.generateCompletion", () => {
         const logs = captureLogs();
         rejectCompletion("plain failure");
 
-        const provider = new PollinationsTextProvider("openai", "pk_x");
+        const provider = new PollinationsTextProvider("openai", "sk_x");
         await expect(provider.generateCompletion(messages)).rejects.toBe("plain failure");
 
         expect(logs.errors[1]).toBe("   Error: plain failure");
@@ -290,25 +251,31 @@ describe("PollinationsTextProvider.generateCompletion", () => {
 });
 
 describe("PollinationsImageProvider.generateImage", () => {
-    test("builds the image URL and returns the body as base64", async () => {
+    test("builds the image URL, sends the key as a header and returns base64", async () => {
         const urls: string[] = [];
-        respondWith(() => new Response(new Uint8Array([1, 2, 3])), urls);
+        const headers: Array<RequestInit["headers"]> = [];
+        setFetch(async (input, init) => {
+            urls.push(String(input));
+            headers.push(init?.headers);
+            return new Response(new Uint8Array([1, 2, 3]));
+        });
 
         const provider = new PollinationsImageProvider("sk_key", "klein");
         const result = await provider.generateImage("a red chair", { width: 800, height: 600 });
 
         expect(result).toBe(Buffer.from([1, 2, 3]).toString("base64"));
         expect(urls).toEqual([
-            "https://gen.pollinations.ai/image/a%20red%20chair?width=800&height=600&model=klein&key=sk_key",
+            "https://gen.pollinations.ai/image/a%20red%20chair?width=800&height=600&model=klein",
         ]);
+        expect(headers).toEqual([{ Authorization: "Bearer sk_key" }]);
     });
 
-    test("uses 1792x1024 by default, no key without key, and truncates to 500 chars", async () => {
+    test("uses 1792x1024 by default and truncates to 500 chars", async () => {
         const urls: string[] = [];
         respondWith(() => new Response("img"), urls);
 
-        await new PollinationsImageProvider("", "flux").generateImage("x".repeat(501));
-        await new PollinationsImageProvider("", "flux").generateImage("y".repeat(500));
+        await new PollinationsImageProvider("sk_key", "flux").generateImage("x".repeat(501));
+        await new PollinationsImageProvider("sk_key", "flux").generateImage("y".repeat(500));
 
         expect(urls[0]).toBe(
             `https://gen.pollinations.ai/image/${"x".repeat(500)}?width=1792&height=1024&model=flux`
@@ -320,7 +287,7 @@ describe("PollinationsImageProvider.generateImage", () => {
         const logs = captureLogs();
         failWith(new Error("network down"));
 
-        expect(await new PollinationsImageProvider("", "flux").generateImage("p")).toBeNull();
+        expect(await new PollinationsImageProvider("sk_key", "flux").generateImage("p")).toBeNull();
         expect(logs.warns).toEqual(["Pollinations image generation failed:"]);
         expect(logs.infos).toEqual([]);
     });
@@ -329,7 +296,7 @@ describe("PollinationsImageProvider.generateImage", () => {
         const logs = captureLogs();
         failWith({ name: "AbortError" });
 
-        expect(await new PollinationsImageProvider("", "flux").generateImage("p")).toBeNull();
+        expect(await new PollinationsImageProvider("sk_key", "flux").generateImage("p")).toBeNull();
         expect(logs.warns).toEqual(["Pollinations image generation failed:"]);
     });
 
@@ -337,7 +304,7 @@ describe("PollinationsImageProvider.generateImage", () => {
         const logs = captureLogs();
         failWith(Object.assign(new Error("aborted"), { name: "AbortError" }));
 
-        expect(await new PollinationsImageProvider("", "flux").generateImage("p")).toBeNull();
+        expect(await new PollinationsImageProvider("sk_key", "flux").generateImage("p")).toBeNull();
         expect(logs.warns).toEqual(["Pollinations image generation timed out after 2 minutes"]);
         expect(logs.infos).toEqual([
             "TIP: Try a different model with IMAGE_MODEL=klein or IMAGE_MODEL=zimage",
@@ -345,11 +312,11 @@ describe("PollinationsImageProvider.generateImage", () => {
         expect(logs.infoCli).toEqual([true]);
     });
 
-    test("the default constructor sends no key and the default model", async () => {
+    test("uses the default model when none is given", async () => {
         const urls: string[] = [];
         respondWith(() => new Response("img"), urls);
 
-        await new PollinationsImageProvider().generateImage("p");
+        await new PollinationsImageProvider("sk_key").generateImage("p");
 
         expect(urls[0]).toBe(
             `https://gen.pollinations.ai/image/p?width=1792&height=1024&model=${DEFAULT_POLLINATIONS_IMAGE_MODEL}`
@@ -363,7 +330,7 @@ describe("PollinationsImageProvider.generateImage", () => {
             return new Response("img");
         });
 
-        await new PollinationsImageProvider("", "flux").generateImage("p");
+        await new PollinationsImageProvider("sk_key", "flux").generateImage("p");
 
         expect(signals[0]).toBeInstanceOf(AbortSignal);
         expect(signals[0]?.aborted).toBe(false);
@@ -379,7 +346,7 @@ describe("PollinationsImageProvider error responses", () => {
     ): Promise<LogCapture> {
         const logs = captureLogs();
         respondWith(() => new Response(body, { status, statusText }));
-        const result = await new PollinationsImageProvider("", model).generateImage("p");
+        const result = await new PollinationsImageProvider("sk_key", model).generateImage("p");
         expect(result).toBeNull();
         return logs;
     }
@@ -429,8 +396,7 @@ describe("PollinationsImageProvider error responses", () => {
         ]);
         expect(logs.infos).toEqual([
             BALANCE_TIP,
-            "   Top up your balance at https://enter.pollinations.ai",
-            "   Or switch to a secret key (sk_*) which has no balance constraints.",
+            "   Top up your balance or raise the key's budget at https://enter.pollinations.ai",
             "",
         ]);
     });
@@ -510,7 +476,8 @@ describe("PollinationsImageProvider error responses", () => {
     test("401 and 429 show their tips", async () => {
         const auth = await failedImage(401, JSON.stringify({}));
         expect(auth.infos).toEqual([
-            "\n💡 TIP: Authentication failed. Check your API key at https://enter.pollinations.ai",
+            "\n💡 TIP: Authentication failed. Pollinations images need a secret key (sk_).",
+            "   Create one at https://enter.pollinations.ai/keys",
             "",
         ]);
 
