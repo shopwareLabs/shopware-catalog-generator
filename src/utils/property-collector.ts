@@ -44,6 +44,29 @@ export interface ExistingProperty {
     options: ExistingPropertyOption[];
 }
 
+/** Options listed per group in prompts; the rest is summarised as "(+N more)" */
+const PROMPT_OPTIONS_PER_GROUP = 12;
+
+/**
+ * Existing property groups as a compact prompt block: one line per group with
+ * a few option names. The AI answers with names only, so IDs, hex codes and
+ * flags would only cost tokens (114 groups as JSON were ~170k characters).
+ * Returns "" when there are no groups.
+ */
+export function formatExistingPropertiesForPrompt(
+    existing: ExistingProperty[],
+    maxOptions: number = PROMPT_OPTIONS_PER_GROUP
+): string {
+    if (existing.length === 0) return "";
+    const lines = existing.map((group) => {
+        const names = group.options.map((option) => option.name);
+        const shown = names.slice(0, maxOptions).join(", ");
+        const more = names.length > maxOptions ? ` (+${names.length - maxOptions} more)` : "";
+        return `- ${group.name}: ${shown}${more}`;
+    });
+    return `\nExisting properties in Shopware (reuse when applicable):\n${lines.join("\n")}\n`;
+}
+
 /** Add a value keyed by its lowercase form, keeping the first casing seen */
 function addCaseInsensitive(values: Map<string, string>, value: string): void {
     const key = value.toLowerCase();

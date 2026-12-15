@@ -548,7 +548,7 @@ describe("estimateHydrationCost - variant colour images", () => {
         );
 
         expect(estimate.notes).toContain(
-            "Variant colour images need image editing (OpenAI); skipped with Pollinations."
+            "Variant colour images need image editing (OpenAI or local); skipped with Pollinations."
         );
     });
 });
@@ -563,6 +563,15 @@ describe("priceTokenUsage", () => {
         });
 
         expect(usd).toBeCloseTo(0.1 + 0.5, 10);
+    });
+
+    test("local Ollama text costs nothing", () => {
+        const usd = priceTokenUsage(
+            { textProvider: "ollama", textModel: "gemma4:26b", imageProvider: "none" },
+            { calls: 3, inputTokens: 50_000, outputTokens: 9_000, reasoningTokens: 0 }
+        );
+
+        expect(usd).toBe(0);
     });
 
     test("returns null for providers without price data", () => {
@@ -591,6 +600,45 @@ describe("formatCostEstimate", () => {
         );
 
         expect(formatCostEstimate(estimate).join("\n")).toContain("unknown (no price data)");
+    });
+
+    test("Ollama text is $0 with a local note", () => {
+        const estimate = estimateHydrationCost(
+            createInput({
+                selection: {
+                    textProvider: "ollama",
+                    textModel: "gemma4:26b",
+                    imageProvider: "none",
+                },
+            })
+        );
+
+        expect(estimate.text.usd).toBe(0);
+        expect(estimate.totalUsd).toBe(0);
+        expect(estimate.notes).toContain(
+            "Ollama runs locally: text costs $0, time depends on your machine."
+        );
+    });
+
+    test("local images are $0 with a time note, variant edits included", () => {
+        const estimate = estimateHydrationCost(
+            createInput({
+                selection: {
+                    textProvider: "ollama",
+                    textModel: "qwen3.6:35b-a3b",
+                    imageProvider: "local",
+                    imageModel: "flux2-klein-4b",
+                },
+            })
+        );
+
+        expect(estimate.images.usd).toBe(0);
+        expect(estimate.totalUsd).toBe(0);
+        expect(estimate.notes).toContain(
+            "Local images cost $0 and take 15-70 s each on Apple Silicon (one at a time)."
+        );
+        expect(estimate.notes.join("\n")).not.toContain("priced like new images");
+        expect(formatCostEstimate(estimate).join("\n")).toContain("local / flux2-klein-4b");
     });
 });
 

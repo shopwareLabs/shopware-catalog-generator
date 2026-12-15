@@ -128,6 +128,13 @@ function buildRenames(branches: BranchBrands[], proposals: Map<number, string[]>
     return renames;
 }
 
+/** Every old brand in the text becomes the new brand (longest first, so no partial matches) */
+function replaceBrands(text: string, oldBrands: string[], brand: string): string {
+    return [...oldBrands]
+        .sort((a, b) => b.length - a.length)
+        .reduce((result, old) => result.replaceAll(old, brand), text);
+}
+
 /** Result of a manufacturer pass */
 export interface ManufacturerHydrationResult {
     products: BlueprintProduct[];
@@ -139,6 +146,8 @@ export interface ManufacturerHydrationResult {
 
 /**
  * Replace the placeholder brands with fictional brands for this store (one AI call).
+ * Placeholder brands named in a product description become the product's new brand: models
+ * sometimes name one, and not always the product's own.
  * On a failed call the products keep their brands.
  */
 export async function hydrateManufacturers(
@@ -154,6 +163,7 @@ export async function hydrateManufacturers(
     logger.info(`  Inventing brands for ${branches.length} categories...`, { cli: true });
     const proposals = await fetchBrands(textProvider, branches, store);
     const renames = buildRenames(branches, proposals);
+    const oldBrands = [...new Set([...renames.keys()].map((k) => k.slice(k.indexOf(":") + 1)))];
     const branchIndex = new Map(
         branches.flatMap((b, i) => b.products.map((p) => [p.id, i] as const))
     );
@@ -161,7 +171,11 @@ export async function hydrateManufacturers(
         const old = product.metadata.manufacturerName?.trim();
         const brand = old && renames.get(`${branchIndex.get(product.id)}:${old}`);
         if (!brand) return product;
-        return { ...product, metadata: { ...product.metadata, manufacturerName: brand } };
+        return {
+            ...product,
+            description: replaceBrands(product.description, oldBrands, brand),
+            metadata: { ...product.metadata, manufacturerName: brand },
+        };
     });
     const renamedBranches = new Set([...renames.keys()].map((k) => k.split(":")[0])).size;
     return { products, manufacturers: distinctBrands(products), branches: renamedBranches };

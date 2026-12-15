@@ -10,10 +10,13 @@ import type {
 import {
     AI_PROVIDER_TYPES,
     DEFAULT_POLLINATIONS_IMAGE_MODEL,
+    IMAGE_PROVIDER_TYPES,
     PROVIDER_DEFAULTS,
 } from "../types/index.js";
 import { logger } from "../utils/index.js";
+import { DEFAULT_LOCAL_IMAGE_MODEL, LocalImageProvider } from "./local-image-provider.js";
 import { NoOpImageProvider } from "./noop-provider.js";
+import { OllamaTextProvider } from "./ollama-provider.js";
 import { OpenAIImageProvider, OpenAITextProvider } from "./openai-provider.js";
 import { PollinationsImageProvider, PollinationsTextProvider } from "./pollinations-provider.js";
 
@@ -32,11 +35,41 @@ export function providerConfigFromEnv(): ProviderConfig {
         aiProvider: parseAIProvider(process.env.AI_PROVIDER),
         apiKey: process.env.AI_API_KEY,
         textModel: process.env.AI_MODEL,
-        imageProvider: process.env.IMAGE_PROVIDER as ImageProviderType | undefined,
+        ollamaBaseUrl: process.env.OLLAMA_BASE_URL,
+        textConcurrency: parsePositiveInteger(process.env.AI_CONCURRENCY, "AI_CONCURRENCY"),
+        textTokenLimit: parsePositiveInteger(process.env.AI_TOKEN_LIMIT, "AI_TOKEN_LIMIT"),
+        imageProvider: parseImageProvider(process.env.IMAGE_PROVIDER),
         imageApiKey: process.env.IMAGE_API_KEY,
         imageModel: process.env.IMAGE_MODEL,
         imageQuality: process.env.IMAGE_QUALITY,
+        imageBaseUrl: process.env.IMAGE_BASE_URL,
+        imageSize: parsePositiveInteger(process.env.IMAGE_SIZE, "IMAGE_SIZE"),
     };
+}
+
+/** Validate IMAGE_PROVIDER; undefined when unset (auto-detect from AI_PROVIDER) */
+export function parseImageProvider(value: string | undefined): ImageProviderType | undefined {
+    if (!value) return undefined;
+    const provider = IMAGE_PROVIDER_TYPES.find((type) => type === value);
+    if (!provider) {
+        throw new Error(
+            `Unknown IMAGE_PROVIDER "${value}". Use one of: ${IMAGE_PROVIDER_TYPES.join(", ")}.`
+        );
+    }
+    return provider;
+}
+
+/** Whole number >= 1 from an env var, undefined when unset */
+export function parsePositiveInteger(
+    value: string | undefined,
+    envName: string
+): number | undefined {
+    if (value === undefined || value.trim() === "") return undefined;
+    const number = Number(value);
+    if (!Number.isInteger(number) || number < 1) {
+        throw new Error(`${envName} must be a whole number of at least 1, got "${value}".`);
+    }
+    return number;
 }
 
 /**
@@ -49,7 +82,8 @@ export function parseAIProvider(value: string | undefined): AIProviderType {
     if (value === "github-models") {
         throw new Error(
             "GitHub Models was retired on 2026-07-30. Set AI_PROVIDER=pollinations " +
-                "(free key at enter.pollinations.ai) or AI_PROVIDER=openai in your .env file."
+                "(secret key at enter.pollinations.ai), AI_PROVIDER=openai or AI_PROVIDER=ollama " +
+                "(local models) in your .env file."
         );
     }
 
@@ -85,6 +119,15 @@ export function resolveModelSelection(config: ProviderConfig): ModelSelection {
         };
     }
 
+    if (imageProvider === "local") {
+        return {
+            textProvider,
+            textModel,
+            imageProvider,
+            imageModel: config.imageModel || DEFAULT_LOCAL_IMAGE_MODEL,
+        };
+    }
+
     if (imageProvider === "pollinations" && findPollinationsImageKey(config)) {
         return {
             textProvider,
@@ -98,11 +141,12 @@ export function resolveModelSelection(config: ProviderConfig): ModelSelection {
 }
 
 /**
- * Determine the image provider type (explicit override, main provider, or Pollinations fallback)
+ * Determine the image provider type (explicit override, else the main provider; none when the
+ * main provider has no images)
  */
 function resolveImageProviderType(config: ProviderConfig): ImageProviderType {
     if (config.imageProvider) return config.imageProvider;
-    if (!PROVIDER_DEFAULTS[config.aiProvider].supportsImages) return "pollinations";
+    if (!PROVIDER_DEFAULTS[config.aiProvider].supportsImages) return "none";
     return config.aiProvider === "pollinations" ? "pollinations" : "openai";
 }
 
@@ -147,11 +191,20 @@ function createTextProvider(config: ProviderConfig): TextProvider {
 
     switch (config.aiProvider) {
         case "openai":
-            return new OpenAITextProvider(apiKey, model);
+            return new OpenAITextProvider(apiKey, model, {
+                maxConcurrency: config.textConcurrency,
+            });
 
         case "pollinations":
             assertNotAppKey(apiKey, "AI_API_KEY");
-            return new PollinationsTextProvider(model, apiKey);
+            return new PollinationsTextProvider(model, apiKey, config.textConcurrency);
+
+        case "ollama":
+            return new OllamaTextProvider(model, {
+                baseUrl: config.ollamaBaseUrl,
+                maxConcurrency: config.textConcurrency,
+                tokenLimit: config.textTokenLimit,
+            });
 
         default:
             throw new Error(`Unknown AI provider: ${config.aiProvider}`);
@@ -212,7 +265,7 @@ function createPollinationsImageProvider(config: ProviderConfig): ImageProvider 
 
 /**
  * Create an image provider based on configuration
- * Falls back to pollinations if the main provider doesn't support images
+ * Disabled when the main provider has no images and IMAGE_PROVIDER is not set
  */
 function createImageProvider(config: ProviderConfig): ImageProvider {
     const imageProviderType = resolveImageProviderType(config);
@@ -223,6 +276,12 @@ function createImageProvider(config: ProviderConfig): ImageProvider {
 
         case "pollinations":
             return createPollinationsImageProvider(config);
+
+        case "local":
+            return new LocalImageProvider({
+                baseUrl: config.imageBaseUrl,
+                size: config.imageSize,
+            });
 
         case "none":
             return new NoOpImageProvider();

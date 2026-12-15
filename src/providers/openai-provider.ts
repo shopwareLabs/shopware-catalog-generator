@@ -1,95 +1,29 @@
-import type { z } from "zod";
-
 import OpenAI, { toFile } from "openai";
-import { zodResponseFormat } from "openai/helpers/zod";
 
-import type {
-    ChatMessage,
-    ImageGenerationOptions,
-    ImageProvider,
-    TextProvider,
-    TokenUsage,
-} from "../types/index.js";
+import type { ImageGenerationOptions, ImageProvider } from "../types/index.js";
 
 import { PROVIDER_DEFAULTS } from "../types/index.js";
 import { detectImageFormat, logger } from "../utils/index.js";
+import { OpenAICompatibleTextProvider } from "./openai-compatible-provider.js";
 
-/**
- * OpenAI text generation provider
- * Supports parallel processing with high rate limits
- */
-export class OpenAITextProvider implements TextProvider {
-    private readonly client: OpenAI;
-    private readonly model: string;
-    private readonly usage: TokenUsage = {
-        calls: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        reasoningTokens: 0,
-    };
+const OPENAI_TEXT_CONCURRENCY = 5;
 
-    readonly isSequential = false;
-    readonly maxConcurrency = 5;
-    readonly name = "openai";
-    readonly tokenLimit = PROVIDER_DEFAULTS.openai.tokenLimit;
-
+/** OpenAI text generation provider (parallel, high rate limits) */
+export class OpenAITextProvider extends OpenAICompatibleTextProvider {
     constructor(
         apiKey: string,
         model: string = PROVIDER_DEFAULTS.openai.textModel,
-        baseUrl?: string
+        options: { baseUrl?: string; maxConcurrency?: number } = {}
     ) {
-        this.client = new OpenAI({
+        super({
+            name: "openai",
             apiKey,
-            baseURL: baseUrl,
-        });
-        this.model = model;
-    }
-
-    async generateCompletion(
-        messages: ChatMessage[],
-        schema?: z.ZodTypeAny,
-        schemaName?: string
-    ): Promise<string> {
-        const requestOptions: OpenAI.Chat.ChatCompletionCreateParams = {
-            messages: messages.map((m) => ({ role: m.role, content: m.content })),
-            model: this.model,
-        };
-
-        // Catalog copy does not need reasoning. Keep legacy/custom models' parameters unchanged.
-        if (this.model === "gpt-6-luna") {
-            requestOptions.reasoning_effort = "none";
-        }
-
-        if (schema && schemaName) {
-            requestOptions.response_format = zodResponseFormat(schema, schemaName);
-        }
-
-        const completion = await this.client.chat.completions.create(requestOptions);
-        this.recordUsage(completion.usage);
-
-        return completion.choices[0]?.message.content || "";
-    }
-
-    getUsage(): TokenUsage {
-        return { ...this.usage };
-    }
-
-    private recordUsage(usage: OpenAI.CompletionUsage | undefined): void {
-        if (!usage) return;
-
-        const reasoningTokens = usage.completion_tokens_details?.reasoning_tokens ?? 0;
-        this.usage.calls++;
-        this.usage.inputTokens += usage.prompt_tokens;
-        this.usage.outputTokens += usage.completion_tokens;
-        this.usage.reasoningTokens += reasoningTokens;
-
-        logger.debug("OpenAI token usage", {
-            data: {
-                model: this.model,
-                inputTokens: usage.prompt_tokens,
-                outputTokens: usage.completion_tokens,
-                reasoningTokens,
-            },
+            baseUrl: options.baseUrl,
+            model,
+            maxConcurrency: options.maxConcurrency ?? OPENAI_TEXT_CONCURRENCY,
+            tokenLimit: PROVIDER_DEFAULTS.openai.tokenLimit,
+            // Catalog copy does not need reasoning. Keep legacy/custom models' parameters unchanged.
+            requestParams: model === "gpt-6-luna" ? { reasoning_effort: "none" } : {},
         });
     }
 }

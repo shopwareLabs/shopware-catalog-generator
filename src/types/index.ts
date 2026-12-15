@@ -96,6 +96,7 @@ export type {
 export {
     AI_PROVIDER_TYPES,
     DEFAULT_POLLINATIONS_IMAGE_MODEL,
+    IMAGE_PROVIDER_TYPES,
     PROVIDER_DEFAULTS,
 } from "./providers.js";
 

@@ -258,6 +258,27 @@ describe("ShopwareHydrator.createSalesChannel - multi-domain", () => {
         logger.setMcpMode(false);
     });
 
+    test("domains keep the https scheme of the shop URL", async () => {
+        logger.setMcpMode(true);
+
+        const { client, capturedSyncPayloads } = buildHydratorMockClient();
+        const hydrator = new ShopwareHydrator(client);
+        hydrator.envPath = "https://trunk.localhost:8443";
+
+        await hydrator.createSalesChannel({ name: "beauty", description: "Beauty store" });
+
+        const scSync = capturedSyncPayloads.find(
+            (op) => (op as { entity: string }).entity === "sales_channel"
+        ) as { entity: string; payload: Array<{ domains: Array<{ url: string }> }> };
+
+        expect(scSync?.payload[0]?.domains.map((d) => d.url)).toEqual([
+            "https://beauty.trunk.localhost:8443",
+            "https://beauty-de.trunk.localhost:8443",
+        ]);
+
+        logger.setMcpMode(false);
+    });
+
     test("falls back to single English domain when German language is not installed", async () => {
         logger.setMcpMode(true);
 

@@ -488,7 +488,9 @@ async function hydrateCmsContent(
     const cmsBlueprint = generateCmsBlueprint(salesChannelName);
     const hydratedCms = await hydrateCmsBlueprint(cmsBlueprint, providers.text, description);
     cache.saveCmsBlueprint(salesChannelName, hydratedCms);
-    await hydrateCmsImages(providers.image, cache, salesChannelName, description);
+    if (imagesEnabled(providers.image)) {
+        await hydrateCmsImages(providers.image, cache, salesChannelName, description);
+    }
     return hydratedCms.pages.length;
 }
 

@@ -567,11 +567,14 @@ The generator supports multiple AI providers with a unified interface.
 ├─────────────────┬─────────────────────┬─────────────────────────────────────┤
 │    PROVIDER     │   TEXT GENERATION   │   IMAGE GENERATION                  │
 ├─────────────────┼─────────────────────┼─────────────────────────────────────┤
-│  OpenAI         │   gpt-5.4-mini      │   gpt-image-1-mini                  │
+│  OpenAI         │   gpt-6-luna        │   gpt-image-1-mini                  │
 │                 │   Parallel (5x)     │   Paid                              │
 ├─────────────────┼─────────────────────┼─────────────────────────────────────┤
 │  Pollinations   │   gpt-5.4-nano      │   flux (default), klein, zimage     │
 │                 │   Parallel (sk_*)   │   Pollen (same key)                 │
+├─────────────────┼─────────────────────┼─────────────────────────────────────┤
+│  Ollama         │   qwen3.6:35b-a3b   │   none (IMAGE_PROVIDER=local)       │
+│                 │   Local, no key     │                                     │
 └─────────────────┴─────────────────────┴─────────────────────────────────────┘
 ```
 
@@ -581,6 +584,7 @@ The generator supports multiple AI providers with a unified interface.
 | ---------- | ------------ | ------------------------------------------- |
 | Low cost   | Pollinations | `sk_*` key, parallel text + images (pollen) |
 | Production | OpenAI       | Best quality, full parallel                 |
+| Offline    | Ollama       | Local models, no key, no cost (+ local img) |
 
 > **Pollinations** needs a secret key (`sk_*`) from enter.pollinations.ai/keys. Text and images
 > are billed in pollen from the account balance or the key's budget. `pk_*` keys are app keys for

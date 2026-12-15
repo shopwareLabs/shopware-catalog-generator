@@ -54,7 +54,10 @@ src/
 │   ├── index.ts              # Exports + factory
 │   ├── factory.ts            # Provider creation logic
 │   ├── openai-provider.ts    # OpenAI (text + images)
-│   ├── pollinations-provider.ts   # Pollinations (text + images, free)
+│   ├── openai-compatible-provider.ts # Shared chat completions text provider (usage, error hook)
+│   ├── pollinations-provider.ts   # Pollinations (text + images, pollen)
+│   ├── ollama-provider.ts    # Ollama (local text, no key)
+│   ├── local-image-provider.ts # Local images (stable-diffusion.cpp sd-server, OpenAI images API)
 │   └── noop-provider.ts      # Disabled image provider
 │
 ├── cli/                      # CLI command modules (main.ts delegates here)
@@ -609,11 +612,12 @@ Providers may ignore `width`/`height` if they use a fixed size or prefer their o
 | --------------------- | -------------- | ---------------------------------------------- |
 | OpenAI                | 5              | High rate limits                               |
 | Pollinations (sk\_\*) | 5              | Limits per model (images: 60/min), 429 retried |
+| Ollama (local)        | 1              | `AI_CONCURRENCY`, match `OLLAMA_NUM_PARALLEL`  |
 
 Factory in `providers/factory.ts` creates providers from env vars:
 
-- `AI_PROVIDER`: openai | pollinations (`github-models` was retired on 2026-07-30 and throws a clear error)
-- `IMAGE_PROVIDER`: openai | pollinations | none (auto-detected if not set)
+- `AI_PROVIDER`: openai | pollinations | ollama (`github-models` was retired on 2026-07-30 and throws a clear error)
+- `IMAGE_PROVIDER`: openai | pollinations | local | none (auto-detected if not set; `none` for ollama)
 - `IMAGE_QUALITY`: low | medium | high | auto (OpenAI only, default: low)
 
 OpenAI text defaults to `gpt-6-luna` with reasoning disabled. Set `AI_MODEL=gpt-4.1-2025-04-14`
@@ -624,6 +628,14 @@ is an optional, higher-cost alternative. See [live benchmark](docs/model-benchma
 
 - `pollinations` with `sk_*` key → Pollinations images with the same key
 - `openai` → OpenAI images (paid)
+- `ollama` → none (Ollama cannot generate images; `IMAGE_PROVIDER=local` adds local images)
+
+**Ollama** (`AI_PROVIDER=ollama`) runs text on a local model: no key, $0 in the forecast,
+`reasoning_effort: "none"` always, one request at a time by default. See [docs/ollama.md](docs/ollama.md).
+
+**Local images** (`IMAGE_PROVIDER=local`) come from stable-diffusion.cpp's `sd-server` (OpenAI
+images API, FLUX.2 Klein 4B): no key, $0, one image at a time, exact sizes with the longest side
+at `IMAGE_SIZE` (default 768), and image editing for variant colours. Works with any text provider.
 
 Pollinations needs a secret key (`sk_*`) for text and images. `pk_*` keys are app keys for
 Pollinations' OAuth sign-in and get 401, so the factory throws when `AI_API_KEY` or
@@ -1224,9 +1236,13 @@ AI_PROVIDER=pollinations               # Billed in pollen: enter.pollinations.ai
 AI_API_KEY=sk_your_pollinations_key    # Secret key (sk_); pk_ app keys do not work
 # AI_PROVIDER=openai                   # Paid, fastest
 # AI_API_KEY=sk-your-openai-key
+# AI_PROVIDER=ollama                   # Local models, no key, see docs/ollama.md
 
 # Optional overrides
-AI_MODEL=gpt-6-luna   # OpenAI default; or gpt-5.4-mini, gpt-4.1-2025-04-14
+AI_MODEL=gpt-6-luna   # OpenAI default; or gpt-5.4-mini, gpt-4.1-2025-04-14 (Ollama: qwen3.6:35b-a3b)
+OLLAMA_BASE_URL=http://localhost:11434/v1  # Ollama only
+AI_CONCURRENCY=5      # Parallel text requests (default OpenAI/Pollinations 5, Ollama 1)
+AI_TOKEN_LIMIT=32000  # Ollama only: batching budget, must fit the model's context size
 TRANSLATION_LANGUAGES=de-DE  # Default for --languages: list, "all" or "none"
 VARIANT_SHARE=0.3     # Share of products with variants (blueprint create)
 VARIANT_COLORS=4      # Colours per colour variant product
@@ -1234,7 +1250,9 @@ VARIANT_OPTIONS=3     # Options per other variant group (Size, Material, ...)
 MAX_VARIANTS=24       # Max variants per product
 PRODUCTS_PER_CATEGORY=30  # Max products per top-level category (blueprint create)
 VARIANT_IMAGE_VIEWS=all  # Colour images for every view, or "cover" (first view only, cheaper)
-IMAGE_PROVIDER=pollinations|openai|none  # Auto-detected from AI_PROVIDER
+IMAGE_PROVIDER=pollinations|openai|local|none  # Auto-detected from AI_PROVIDER
+IMAGE_BASE_URL=http://127.0.0.1:1234/v1  # local only: sd-server address
+IMAGE_SIZE=768                           # local only: longest image side in pixels
 IMAGE_API_KEY=xxx                        # Pollinations: sk_ key, if AI_PROVIDER is not pollinations
 IMAGE_MODEL=gpt-image-1-mini  # Default; or gpt-image-2.5-flare, flux, klein, zimage
 IMAGE_QUALITY=low  # OpenAI only: low (fastest/cheapest), medium, high, auto
@@ -1389,7 +1407,8 @@ Hydration modes:
   there are enough (`hydrators/packaging.ts`). A full hydration runs this pass too
 - **--only=manufacturers**: Replace the placeholder brands ("Artisan Home", "Premium Craft", the
   same in every store) with fictional brands that fit the store. One AI call per store; products
-  that shared a brand keep sharing one, per top-level category (`hydrators/manufacturers.ts`).
+  that shared a brand keep sharing one, per top-level category, and descriptions that name the
+  placeholder get the new brand (`hydrators/manufacturers.ts`).
   A full hydration runs this pass too
 - **--rehydrate**: Force full re-hydration even if hydrated blueprint exists
 

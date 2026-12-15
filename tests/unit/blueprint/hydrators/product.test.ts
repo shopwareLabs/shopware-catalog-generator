@@ -53,6 +53,7 @@ class BranchTextProvider implements TextProvider {
     readonly isSequential = false;
     readonly maxConcurrency = 1;
     readonly tokenLimit = 128000;
+    readonly prompts: string[] = [];
 
     constructor(
         private readonly answers: AiProduct[],
@@ -61,6 +62,7 @@ class BranchTextProvider implements TextProvider {
 
     async generateCompletion(messages: ChatMessage[]): Promise<string> {
         const prompt = messages.find((m) => m.role === "user")?.content ?? "";
+        this.prompts.push(prompt);
         if (prompt.includes("Broken")) throw new Error(this.failure);
         return JSON.stringify({
             products: this.answers.filter((p) => prompt.includes(`"${p.id}"`)),
@@ -148,6 +150,22 @@ function product(
 }
 
 describe("ProductHydrator.hydrateProducts", () => {
+    test("asks to keep brand names out of descriptions (brands are replaced later)", async () => {
+        const text = new BranchTextProvider([aiProduct("p1")]);
+        const hydrator = new ProductHydrator(
+            text,
+            new PropertyCache(tmpCacheDir()),
+            new RecordingVariantResolver([]),
+            (name) => name
+        );
+        await hydrator.hydrateProducts([product("p1", "b1")], DEFAULT_NAMES, DEFAULT_TREE, [], {
+            name: "Test Store",
+            description: "A test store",
+        });
+
+        expect(text.prompts[0]).toContain("Do NOT mention the manufacturer");
+    });
+
     test("applies the AI content of every branch", async () => {
         const { result } = await run({
             answers: [aiProduct("p1"), aiProduct("p2"), aiProduct("p3")],
