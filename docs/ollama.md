@@ -156,7 +156,25 @@ Measured on an Apple M4 Pro (48 GB), Klein 4B Q8, nothing else running:
 
 The first image after the start takes about 55 s (the models load). Text (Ollama) and images
 (sd-server) run one after the other during hydration, so they do not compete for the GPU.
-FLUX.2 Klein 9B is better but under a non-commercial licence; keep 4B for published templates.
+
+### Image quality and other models
+
+Klein 4B at 768 pixels with 4 steps is picked for speed and its licence, not for quality. The
+images are fine for a test or demo store, but they are visibly simpler than OpenAI's or
+Pollinations' images: less detail, flatter light, sometimes odd small parts. To get better images:
+
+- **Larger images:** `IMAGE_SIZE=1024` (about twice the time, see the table above).
+- **Another model:** `sd-server` runs every model in the
+  [stable-diffusion.cpp model list](https://github.com/leejet/stable-diffusion.cpp#supported-models)
+  (for example FLUX.2 Klein 9B, Qwen Image or Z-Image). Each model page there lists its files
+  and start flags. Bigger models need more memory and time per image, and Ollama holds its
+  model in memory as well. Set `IMAGE_MODEL` to the new name so the forecast and
+  `generation.json` show it. Variant colour images need a model that can edit images.
+- **Check the licence** before you publish a template made with another model. FLUX.2 Klein 9B,
+  for example, is better than 4B but under a non-commercial licence.
+- **A cloud image provider with local text:** keep `AI_PROVIDER=ollama` and set
+  `IMAGE_PROVIDER=openai` with `IMAGE_API_KEY=sk-...` (or `pollinations` with an `sk_` key).
+  Text stays local and free, and only the images are billed.
 
 ## Speed
 

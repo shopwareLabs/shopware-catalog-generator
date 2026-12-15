@@ -188,6 +188,9 @@ No `IMAGE_PROVIDER` or `IMAGE_API_KEY` needed: images use the same key.
 Runs text generation on your own machine with [Ollama](https://ollama.com), and images with
 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (`sd-server`, FLUX.2 Klein 4B):
 no key, no cost. See **[docs/ollama.md](docs/ollama.md)** for setup, models, context size and speed.
+The default image model is small and fast, so local images are simpler than cloud images. You can
+run a larger model in `sd-server`, or keep text local and use OpenAI or Pollinations for images
+([image quality](docs/ollama.md#image-quality-and-other-models)).
 
 ```env
 AI_PROVIDER=ollama
