@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -158,6 +158,17 @@ describe("hydrateBlueprint and estimateBlueprintCost", () => {
     test("imagesEnabled is false only for the disabled image provider", () => {
         expect(imagesEnabled(new NoOpImageProvider())).toBe(false);
         expect(imagesEnabled(new EditingImageProvider())).toBe(true);
+    });
+
+    test("--only=cms with images disabled does not try to generate CMS images", async () => {
+        saveBlueprints(true);
+        const image = new NoOpImageProvider();
+        const generate = spyOn(image, "generateImage");
+
+        await hydrateBlueprint("test-store", { only: "cms" }, deps(image));
+
+        expect(cache.loadCmsBlueprint("test-store")).not.toBeNull();
+        expect(generate).not.toHaveBeenCalled();
     });
 
     test("refuses to overwrite an existing hydrated blueprint without --only or --rehydrate", async () => {
