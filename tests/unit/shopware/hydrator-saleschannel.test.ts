@@ -391,7 +391,7 @@ describe("ShopwareHydrator.createSalesChannel - characterization", () => {
             domains: [
                 {
                     id: expect.any(String),
-                    url: "http://beauty.shop.example.com",
+                    url: "https://beauty.shop.example.com",
                     languageId: "en-lang-id",
                     currencyId: "usd-id",
                     snippetSetId: "en-snippet-id",

@@ -885,13 +885,15 @@ export class ShopwareHydrator extends ShopwareClient {
         fallbackCurrencyId: string
     ): Promise<SalesChannelDomainPayload[]> {
         const host = this.envPath?.replace(/^https?:\/\//, "") || "localhost:8000";
+        // Keep the shop's scheme: an https port answers plain http with 400
+        const protocol = this.envPath?.startsWith("https://") ? "https" : "http";
         const localeDomains = await this.resolveLocaleDomains(
             domainLocales(input.locales),
             fallbackCurrencyId
         );
         const primary: SalesChannelDomainPayload = {
             id: generateUUID(),
-            url: input.baseUrl || generateSubdomainUrl(sanitizedName, host),
+            url: input.baseUrl || generateSubdomainUrl(sanitizedName, host, protocol),
             languageId: salesChannel.languageId,
             currencyId: salesChannel.currencyId,
             snippetSetId: salesChannel.snippetSetId,
@@ -902,7 +904,7 @@ export class ShopwareHydrator extends ShopwareClient {
             .filter((d) => d.languageId !== salesChannel.languageId)
             .map((d) => ({
                 id: generateUUID(),
-                url: generateSubdomainUrl(`${sanitizedName}-${d.urlSuffix}`, host),
+                url: generateSubdomainUrl(`${sanitizedName}-${d.urlSuffix}`, host, protocol),
                 languageId: d.languageId,
                 currencyId: d.currencyId,
                 snippetSetId: d.snippetSetId,
