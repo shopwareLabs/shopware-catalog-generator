@@ -145,7 +145,7 @@ describe("ollamaTarget", () => {
     test("uses the provider defaults", () => {
         expect(ollamaTarget({ aiProvider: "ollama" })).toEqual({
             rootUrl: "http://localhost:11434",
-            model: "gemma4:26b",
+            model: "qwen3.6:35b-a3b",
         });
     });
 

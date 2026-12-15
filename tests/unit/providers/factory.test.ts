@@ -250,7 +250,7 @@ describe("Ollama", () => {
         expect(image).toBeInstanceOf(NoOpImageProvider);
         expect(resolveModelSelection({ aiProvider: "ollama" })).toEqual({
             textProvider: "ollama",
-            textModel: "gemma4:26b",
+            textModel: "qwen3.6:35b-a3b",
             imageProvider: "none",
         });
     });

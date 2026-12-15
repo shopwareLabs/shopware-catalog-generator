@@ -108,7 +108,9 @@ provider tips. `AI_CONCURRENCY` overrides `maxConcurrency` for every text provid
   with `OLLAMA_NUM_PARALLEL`. Set `AI_CONCURRENCY` to the same value.
 - `tokenLimit` defaults to 32000 (`AI_TOKEN_LIMIT`). The context size cannot be set through the
   OpenAI API; it comes from `OLLAMA_CONTEXT_LENGTH` or a Modelfile. Longer prompts are cut silently.
-- No images: Ollama rejects image generation models, so images default to `none`.
+- No images: Ollama discontinued its experimental image generation after 0.32.5
+  (https://github.com/ollama/ollama/issues/16876). Image models still list and pull, but
+  `/api/generate` rejects them and `/v1/images/generations` is 404, so images default to `none`.
 - "Connection error." and "404 model not found" are rethrown with a hint (`describeOllamaError`).
 - The cost forecast prices Ollama text at $0.
 
@@ -139,7 +141,7 @@ Hosted providers need an API key (Ollama does not). Pollinations needs a **secre
 ```env
 AI_PROVIDER=pollinations|openai|ollama   # github-models was retired 2026-07-30 and now throws
 AI_API_KEY=xxx  # Required for all providers except ollama
-AI_MODEL=gpt-6-luna  # OpenAI default; optional override (Ollama: gemma4:26b)
+AI_MODEL=gpt-6-luna  # OpenAI default; optional override (Ollama: qwen3.6:35b-a3b)
 OLLAMA_BASE_URL=http://localhost:11434/v1  # Ollama only
 AI_CONCURRENCY=1     # Optional: parallel text requests (default OpenAI/Pollinations 5, Ollama 1)
 AI_TOKEN_LIMIT=32000 # Ollama only: batching budget, must fit the model's context

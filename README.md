@@ -190,7 +190,7 @@ no images. See **[docs/ollama.md](docs/ollama.md)** for models, context size and
 
 ```env
 AI_PROVIDER=ollama
-AI_MODEL=gemma4:26b       # Any model from "ollama list"
+AI_MODEL=qwen3.6:35b-a3b  # Any model from "ollama list"
 IMAGE_PROVIDER=none       # Or openai / pollinations with IMAGE_API_KEY
 ```
 

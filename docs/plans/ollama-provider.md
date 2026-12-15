@@ -1,6 +1,6 @@
 # Plan: Ollama provider (local text generation)
 
-Status: planned (2026-12-15)
+Status: done (2026-12-15). Ollama image generation was discontinued upstream, see docs/ollama.md (Limits).
 
 ## Goal
 

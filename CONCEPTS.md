@@ -573,7 +573,7 @@ The generator supports multiple AI providers with a unified interface.
 │  Pollinations   │   gpt-5.4-nano      │   flux (default), klein, zimage     │
 │                 │   Parallel (sk_*)   │   Pollen (same key)                 │
 ├─────────────────┼─────────────────────┼─────────────────────────────────────┤
-│  Ollama         │   gemma4:26b        │   none (IMAGE_PROVIDER for images)  │
+│  Ollama         │   qwen3.6:35b-a3b   │   none (IMAGE_PROVIDER for images)  │
 │                 │   Local, no key     │                                     │
 └─────────────────┴─────────────────────┴─────────────────────────────────────┘
 ```

@@ -1234,7 +1234,7 @@ AI_API_KEY=sk_your_pollinations_key    # Secret key (sk_); pk_ app keys do not w
 # AI_PROVIDER=ollama                   # Local models, no key (text only), see docs/ollama.md
 
 # Optional overrides
-AI_MODEL=gpt-6-luna   # OpenAI default; or gpt-5.4-mini, gpt-4.1-2025-04-14 (Ollama: gemma4:26b)
+AI_MODEL=gpt-6-luna   # OpenAI default; or gpt-5.4-mini, gpt-4.1-2025-04-14 (Ollama: qwen3.6:35b-a3b)
 OLLAMA_BASE_URL=http://localhost:11434/v1  # Ollama only
 AI_CONCURRENCY=5      # Parallel text requests (default OpenAI/Pollinations 5, Ollama 1)
 AI_TOKEN_LIMIT=32000  # Ollama only: batching budget, must fit the model's context size

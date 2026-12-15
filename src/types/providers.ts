@@ -162,7 +162,7 @@ export const PROVIDER_DEFAULTS: Record<
     },
     ollama: {
         baseUrl: "http://localhost:11434/v1",
-        textModel: "gemma4:26b",
+        textModel: "qwen3.6:35b-a3b",
         supportsImages: false,
         isSequential: true,
         requiresApiKey: false,
