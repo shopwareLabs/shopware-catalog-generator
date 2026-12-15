@@ -80,7 +80,7 @@ export type { LogLevel, LogOptions } from "./logger.js";
 export { logger } from "./logger.js";
 export type { ExistingProperty, ExistingPropertyOption } from "./property-collector.js";
 // Property collector (v2)
-export { PropertyCollector } from "./property-collector.js";
+export { formatExistingPropertiesForPrompt, PropertyCollector } from "./property-collector.js";
 // Retry utilities
 export type { RetryOptions } from "./retry.js";
 export {

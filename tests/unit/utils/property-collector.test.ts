@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 
 import type { HydratedBlueprint } from "../../../src/types/index.js";
+import type { ExistingProperty } from "../../../src/utils/property-collector.js";
 
-import { PropertyCollector } from "../../../src/utils/property-collector.js";
+import {
+    formatExistingPropertiesForPrompt,
+    PropertyCollector,
+} from "../../../src/utils/property-collector.js";
 
 function createMockBlueprint(
     products: Array<{
@@ -522,5 +526,55 @@ describe("PropertyCollector", () => {
             const nonExistent = collector.getOptionId(optionIdMap, "Color", "Purple");
             expect(nonExistent).toBeUndefined();
         });
+    });
+});
+
+describe("formatExistingPropertiesForPrompt", () => {
+    function group(name: string, optionCount: number): ExistingProperty {
+        return {
+            id: `${name}-id`,
+            name,
+            displayType: "text",
+            filterable: true,
+            options: Array.from({ length: optionCount }, (_, i) => ({
+                id: `${name}-opt-${i}`,
+                name: `${name} ${i + 1}`,
+                colorHexCode: "#ff0000",
+            })),
+        };
+    }
+
+    test("returns an empty string without groups", () => {
+        expect(formatExistingPropertiesForPrompt([])).toBe("");
+    });
+
+    test("lists one line per group with option names only", () => {
+        const text = formatExistingPropertiesForPrompt([group("Size", 2), group("Material", 1)]);
+
+        expect(text).toBe(
+            "\nExisting properties in Shopware (reuse when applicable):\n" +
+                "- Size: Size 1, Size 2\n" +
+                "- Material: Material 1\n"
+        );
+    });
+
+    test("leaves out IDs, hex codes and flags", () => {
+        const text = formatExistingPropertiesForPrompt([group("Color", 3)]);
+
+        expect(text).not.toContain("Color-id");
+        expect(text).not.toContain("opt-");
+        expect(text).not.toContain("#ff0000");
+        expect(text).not.toContain("filterable");
+    });
+
+    test("caps the options per group and counts the rest", () => {
+        const text = formatExistingPropertiesForPrompt([group("Size", 5)], 2);
+
+        expect(text).toContain("- Size: Size 1, Size 2 (+3 more)");
+        expect(text).not.toContain("Size 3");
+    });
+
+    test("shows a group without options with an empty list", () => {
+        expect(formatExistingPropertiesForPrompt([group("Empty", 0)])).toContain("- Empty: \n");
     });
 });

@@ -26,6 +26,7 @@ import {
     ConcurrencyLimiter,
     deriveProductSeoMeta,
     executeWithRetry,
+    formatExistingPropertiesForPrompt,
     logger,
 } from "../../utils/index.js";
 
@@ -743,13 +744,7 @@ Return JSON: { "products": [{ "id": "...", "variantColors": ["...", "..."] }] }`
             variantGroups: p.metadata.variantConfigs?.map((c) => c.group) ?? [],
         }));
 
-        const existingPropsText =
-            existingProperties.length > 0
-                ? `
-Existing properties in Shopware (reuse when applicable):
-${JSON.stringify(existingProperties, null, 2)}
-`
-                : "";
+        const existingPropsText = formatExistingPropertiesForPrompt(existingProperties);
 
         const cachedGroups = this.propertyCache.listNames();
         const cachedGroupsText =
@@ -849,13 +844,7 @@ Return JSON in this exact format:
             isVariant: p.metadata.isVariant,
         }));
 
-        const existingPropsText =
-            existingProperties.length > 0
-                ? `
-Existing properties in Shopware (reuse when applicable):
-${JSON.stringify(existingProperties, null, 2)}
-`
-                : "";
+        const existingPropsText = formatExistingPropertiesForPrompt(existingProperties);
 
         const cachedGroups = this.propertyCache.listNames();
         const cachedGroupsText =
