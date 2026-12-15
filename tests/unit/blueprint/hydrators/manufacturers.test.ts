@@ -61,6 +61,31 @@ describe("hydrateManufacturers", () => {
         expect(provider.callCount).toBe(1);
     });
 
+    test("replaces placeholder brands in the description with the new brand", async () => {
+        const provider = new MockTextProvider();
+        provider.setResponse("Manufacturers", {
+            branches: [
+                { index: 1, brands: ["Fretwood", "Maple & String"] },
+                { index: 2, brands: ["Thunderskin"] },
+            ],
+        });
+        const named = {
+            ...product("a", "guitars", "Artisan Home"),
+            description: "<p>A guitar by Artisan Home. Premium Craft builds it by hand.</p>",
+        };
+
+        const result = await hydrateManufacturers(
+            provider,
+            { categories, products: [named, ...products.slice(1)] },
+            STORE
+        );
+
+        expect(result.products[0]?.description).toBe(
+            "<p>A guitar by Fretwood. Fretwood builds it by hand.</p>"
+        );
+        expect(result.products[1]?.description).toBe(products[1]?.description);
+    });
+
     test("keeps a branch's brands when the AI returns too few unique ones", async () => {
         const provider = new MockTextProvider();
         provider.setResponse("Manufacturers", {

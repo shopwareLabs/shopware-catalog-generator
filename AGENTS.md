@@ -1400,7 +1400,8 @@ Hydration modes:
   there are enough (`hydrators/packaging.ts`). A full hydration runs this pass too
 - **--only=manufacturers**: Replace the placeholder brands ("Artisan Home", "Premium Craft", the
   same in every store) with fictional brands that fit the store. One AI call per store; products
-  that shared a brand keep sharing one, per top-level category (`hydrators/manufacturers.ts`).
+  that shared a brand keep sharing one, per top-level category, and descriptions that name the
+  placeholder get the new brand (`hydrators/manufacturers.ts`).
   A full hydration runs this pass too
 - **--rehydrate**: Force full re-hydration even if hydrated blueprint exists
 
