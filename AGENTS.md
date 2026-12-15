@@ -1503,6 +1503,8 @@ are the processor names (`cms-home`, `customers`, ...). Unknown names fail with 
 
 ```bash
 ./test-e2e.sh                              # Full E2E test pipeline
+./test-e2e.sh --url=https://shop.com        # Name + description from the URL, crawl for inspiration
+./test-e2e.sh --name=myshop --description="..." --url=https://shop.com  # Explicit name + inspiration crawl
 ./test-e2e.sh --reuse=music               # Reuse existing blueprint
 ./test-e2e.sh --reuse=music --skip-hydrate # Skip AI, just upload
 ./test-e2e.sh --cleanup=music             # Only cleanup specific SalesChannel

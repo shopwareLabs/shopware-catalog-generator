@@ -214,6 +214,18 @@ Errors are logged as warnings, never thrown.
 
 Templates are automatically available after the next `git pull`.
 
+## Squashing the Template History
+
+When regenerating all templates, squash the history so the repo stays small:
+
+```bash
+bash scripts/reset-templates-history.sh /path/to/shopware-catalog-templates
+```
+
+It creates a single fresh commit, cleans up stale refs and repacks the objects to the minimum
+size. A force push is needed afterwards. Existing clones recover on their own (see
+[Git Operations](#git-operations-sparse-checkout)).
+
 ## Updating Templates for New Blueprint Fields
 
 `generate` fills fields that need no AI on load (colour system, price display roles), so
