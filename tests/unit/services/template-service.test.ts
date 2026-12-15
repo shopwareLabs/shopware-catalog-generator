@@ -35,7 +35,6 @@ const SELECTION: ModelSelection = {
     imageProvider: "openai",
     imageModel: "gpt-image-2.5-flare",
     imageQuality: "medium",
-    imageFreeTier: false,
 };
 
 const PASSING_STEPS = "connect\tpass\nupload\tpass\nprocess:images\tpass\nverify\tpass\n";

@@ -544,7 +544,7 @@ function lookupImageUnitPrice(
     kind: "generate" | "edit" = "generate"
 ): number | null {
     if (selection.imageProvider === "none") return 0;
-    if (selection.imageProvider === "pollinations") return selection.imageFreeTier ? 0 : null;
+    if (selection.imageProvider === "pollinations") return null; // Billed in pollen
     return lookupOpenAiImagePrice(selection, kind);
 }
 
@@ -597,9 +597,8 @@ const PROVIDER_AND_SCOPE_NOTES: CostNote[] = [
         text: ({ selection }) => `No price data for text model "${selection.textModel}".`,
     },
     {
-        applies: ({ selection }) =>
-            selection.imageProvider === "pollinations" && !selection.imageFreeTier,
-        text: () => "Pollinations images with a key are billed in pollen.",
+        applies: ({ selection }) => selection.imageProvider === "pollinations",
+        text: () => "Pollinations images are billed in pollen.",
     },
     {
         applies: ({ selection }) =>
@@ -667,10 +666,7 @@ function variantImageNotes(input: CostEstimateInput): string[] {
 
 function describeImageSelection(selection: ModelSelection): string {
     if (selection.imageProvider === "none") return "disabled";
-    if (selection.imageProvider === "pollinations") {
-        const tier = selection.imageFreeTier ? "free tier" : "with key";
-        return `pollinations / ${selection.imageModel} (${tier})`;
-    }
+    if (selection.imageProvider === "pollinations") return `pollinations / ${selection.imageModel}`;
     return `openai / ${selection.imageModel} (${selection.imageQuality} quality)`;
 }
 

@@ -74,7 +74,7 @@ export function resolveModelSelection(config: ProviderConfig): ModelSelection {
     if (imageProvider === "openai") {
         const hasKey = Boolean(config.imageApiKey || config.apiKey);
         if (!hasKey) {
-            return { textProvider, textModel, imageProvider: "none", imageFreeTier: false };
+            return { textProvider, textModel, imageProvider: "none" };
         }
         return {
             textProvider,
@@ -82,22 +82,19 @@ export function resolveModelSelection(config: ProviderConfig): ModelSelection {
             imageProvider,
             imageModel: config.imageModel || "gpt-image-1-mini",
             imageQuality: config.imageQuality || "low",
-            imageFreeTier: false,
         };
     }
 
-    if (imageProvider === "pollinations") {
-        const keyed = Boolean(config.imageApiKey) || (config.apiKey ?? "").startsWith("sk_");
+    if (imageProvider === "pollinations" && findPollinationsImageKey(config)) {
         return {
             textProvider,
             textModel,
             imageProvider,
             imageModel: config.imageModel || DEFAULT_POLLINATIONS_IMAGE_MODEL,
-            imageFreeTier: !keyed,
         };
     }
 
-    return { textProvider, textModel, imageProvider: "none", imageFreeTier: false };
+    return { textProvider, textModel, imageProvider: "none" };
 }
 
 /**
@@ -153,6 +150,7 @@ function createTextProvider(config: ProviderConfig): TextProvider {
             return new OpenAITextProvider(apiKey, model);
 
         case "pollinations":
+            assertNotAppKey(apiKey, "AI_API_KEY");
             return new PollinationsTextProvider(model, apiKey);
 
         default:
@@ -176,40 +174,40 @@ function createOpenAIImageProvider(config: ProviderConfig): ImageProvider {
 }
 
 /**
- * Key for Pollinations images:
- * - explicit IMAGE_API_KEY if set
- * - sk_ keys: pass through (no balance constraints)
- * - pk_ keys: omit key to use free tier (preserves pollen for text)
- * - other or no key: use free tier
+ * Pollinations `pk_` keys are publishable app keys (the OAuth client ID of Pollinations Pay).
+ * Requests sent with one fail with 401, so stop before the first AI call.
  */
-function pollinationsImageKey(config: ProviderConfig): string {
-    if (config.imageApiKey) return config.imageApiKey;
-
-    const mainKey = config.apiKey ?? "";
-    if (mainKey.startsWith("sk_")) return mainKey;
-
-    logFreeImageTier(mainKey);
-    return "";
+function assertNotAppKey(key: string | undefined, envName: string): void {
+    if (!key?.startsWith("pk_")) return;
+    throw new Error(
+        `${envName} is a Pollinations app key (pk_). App keys cannot make requests. ` +
+            "Create a secret key (sk_) at https://enter.pollinations.ai/keys."
+    );
 }
 
-/** Explain why the free tier is used (nothing to explain without a main key) */
-function logFreeImageTier(mainKey: string): void {
-    if (mainKey.startsWith("pk_")) {
-        logger.info("Using Pollinations free image generation (pk_ key preserved for text)", {
-            cli: true,
-        });
-        return;
-    }
-    if (mainKey) {
-        logger.info("Using Pollinations free image generation (no image API key needed)", {
-            cli: true,
-        });
-    }
+/**
+ * Key for Pollinations images: IMAGE_API_KEY, else the main key when it is a Pollinations
+ * secret key (sk_). Pollinations rejects image requests without a key.
+ */
+function findPollinationsImageKey(config: ProviderConfig): string | undefined {
+    if (config.imageApiKey) return config.imageApiKey;
+    const mainKey = config.apiKey ?? "";
+    return mainKey.startsWith("sk_") ? mainKey : undefined;
 }
 
 function createPollinationsImageProvider(config: ProviderConfig): ImageProvider {
+    assertNotAppKey(config.imageApiKey, "IMAGE_API_KEY");
+    const apiKey = findPollinationsImageKey(config);
+    if (!apiKey) {
+        logger.warn(
+            "Pollinations images need a secret key (sk_). Set IMAGE_API_KEY or " +
+                "IMAGE_PROVIDER=none. Images are disabled.",
+            { cli: true }
+        );
+        return new NoOpImageProvider();
+    }
     const model = config.imageModel || DEFAULT_POLLINATIONS_IMAGE_MODEL;
-    return new PollinationsImageProvider(pollinationsImageKey(config), model);
+    return new PollinationsImageProvider(apiKey, model);
 }
 
 /**

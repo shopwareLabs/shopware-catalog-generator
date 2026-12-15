@@ -26,8 +26,6 @@ export interface ModelSelection {
     imageModel?: string;
     /** OpenAI only: low | medium | high | auto */
     imageQuality?: string;
-    /** True when Pollinations images run on the keyless free tier */
-    imageFreeTier: boolean;
 }
 
 /** Token usage accumulated by a text provider */

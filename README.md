@@ -92,8 +92,8 @@ Create a `.env` file:
 
 ```env
 # AI Provider — pick one:
-AI_PROVIDER=pollinations                # Free tier: enter.pollinations.ai
-AI_API_KEY=pk_your_pollinations_key     # pk_ = free/sequential, sk_ = parallel
+AI_PROVIDER=pollinations                # Billed in pollen: enter.pollinations.ai
+AI_API_KEY=sk_your_pollinations_key     # Secret key (sk_), pk_ app keys do not work
 # AI_PROVIDER=openai                    # Paid, fastest
 # AI_API_KEY=sk-your-openai-key
 
@@ -155,38 +155,38 @@ This creates a fresh single commit, cleans up all stale refs, and repackages the
 
 ## AI Providers & Performance
 
-| Provider       | API Key  | Text       | Images                  | Best For                |
-| -------------- | -------- | ---------- | ----------------------- | ----------------------- |
-| `pollinations` | `pk_*`   | Sequential | Free (pollen preserved) | **Free setup**          |
-| `pollinations` | `sk_*`   | Parallel   | Parallel (with key)     | Fast, no rate limits    |
-| `openai`       | `sk-...` | Parallel   | Paid (gpt-image-1-mini) | Production, high volume |
+| Provider       | API Key  | Text     | Images                  | Best For                |
+| -------------- | -------- | -------- | ----------------------- | ----------------------- |
+| `pollinations` | `sk_*`   | Parallel | Parallel (pollen)       | Low cost, many models   |
+| `openai`       | `sk-...` | Parallel | Paid (gpt-image-1-mini) | Production, high volume |
 
 > GitHub Models (`AI_PROVIDER=github-models`) was [retired on July 30, 2026](https://github.blog/changelog/2026-07-30-github-models-is-now-retired/). The generator now stops with a hint to switch providers if it is still set.
 
-### Free Setup (Pollinations)
+### Pollinations
 
-Create a free publishable key at **[enter.pollinations.ai](https://enter.pollinations.ai)**. Text uses the default `openai` model (gpt-5.4-nano) and images use the Pollinations free tier, so the key's pollen is kept for text:
-
-```env
-AI_PROVIDER=pollinations
-AI_API_KEY=pk_your_pollinations_key
-```
-
-No `IMAGE_PROVIDER` or `IMAGE_API_KEY` needed.
-
-### Other Providers
+Create a **secret key** (`sk_`) at **[enter.pollinations.ai/keys](https://enter.pollinations.ai/keys)**.
+Text uses the default `openai` model (gpt-5.4-nano), images use `flux`. Both are billed in
+pollen from your account balance (or the key's budget), so check it before a full store
+(~300 images):
 
 ```env
-# Pollinations with secret key - parallel processing, no rate limits
 AI_PROVIDER=pollinations
 AI_API_KEY=sk_your_pollinations_secret_key
+```
 
-# OpenAI (full parallel processing, paid images)
+No `IMAGE_PROVIDER` or `IMAGE_API_KEY` needed: images use the same key.
+
+> **`pk_` keys do not work.** Pollinations `pk_` keys are app keys for its OAuth sign-in
+> (Pollinations Pay); requests sent with one fail with 401. The generator stops with a hint
+> when `AI_API_KEY` or `IMAGE_API_KEY` is a `pk_` key. Requests without a key are rejected
+> too, so Pollinations images without a secret key are disabled.
+
+### OpenAI
+
+```env
 AI_PROVIDER=openai
 AI_API_KEY=sk-your-openai-key
 ```
-
-> Get a Pollinations API key at **[enter.pollinations.ai](https://enter.pollinations.ai)**
 
 **Optional settings:**
 
@@ -214,11 +214,10 @@ Actual times depend on model, account limits, and generated content.
 
 **Text generation only (blueprint hydration):**
 
-| Provider              | Processing    | Time    |
-| --------------------- | ------------- | ------- |
-| OpenAI                | Parallel (5x) | ~5 min  |
-| Pollinations (sk\_\*) | Parallel (5x) | ~5 min  |
-| Pollinations (pk\_\*) | Sequential    | ~13 min |
+| Provider              | Processing    | Time   |
+| --------------------- | ------------- | ------ |
+| OpenAI                | Parallel (5x) | ~5 min |
+| Pollinations (sk\_\*) | Parallel (5x) | ~5 min |
 
 **Full generation with images (~270 images at 3 views per product):**
 
@@ -229,7 +228,7 @@ Actual times depend on model, account limits, and generated content.
 | OpenAI             | gpt-image-1.5    | medium  | ~20-25 min |
 | Pollinations       | flux (default)   | -       | ~15-20 min |
 | Pollinations       | zimage           | -       | ~10-15 min |
-| Any (images: none) | -                | -       | ~5-13 min  |
+| Any (images: none) | -                | -       | ~5 min     |
 
 > Image generation is the primary time factor. Use `IMAGE_PROVIDER=none` to skip images for faster testing.
 

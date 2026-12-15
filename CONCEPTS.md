@@ -571,21 +571,22 @@ The generator supports multiple AI providers with a unified interface.
 │                 │   Parallel (5x)     │   Paid                              │
 ├─────────────────┼─────────────────────┼─────────────────────────────────────┤
 │  Pollinations   │   gpt-5.4-nano      │   flux (default), klein, zimage     │
-│                 │   Parallel w/ sk_*  │   Free                              │
+│                 │   Parallel (sk_*)   │   Pollen (same key)                 │
 └─────────────────┴─────────────────────┴─────────────────────────────────────┘
 ```
 
 ### Provider Selection
 
-| Use Case    | Recommended  | Why                                |
-| ----------- | ------------ | ---------------------------------- |
-| Free        | Pollinations | `pk_*` key, images use free tier   |
-| Fast & free | Pollinations | `sk_*` key, parallel text + images |
-| Production  | OpenAI       | Best quality, full parallel        |
+| Use Case   | Recommended  | Why                                         |
+| ---------- | ------------ | ------------------------------------------- |
+| Low cost   | Pollinations | `sk_*` key, parallel text + images (pollen) |
+| Production | OpenAI       | Best quality, full parallel                 |
 
-> **Recommended free setup:** `AI_PROVIDER=pollinations` with a `pk_*` key from enter.pollinations.ai. Images are automatically generated via the Pollinations free tier (no image API key needed). GitHub Models was retired on 2026-07-30 and is no longer supported.
->
-> **Pollinations `pk_*` keys** have limited pollen balance. The generator automatically uses the free tier for images to preserve pollen for text generation.
+> **Pollinations** needs a secret key (`sk_*`) from enter.pollinations.ai/keys. Text and images
+> are billed in pollen from the account balance or the key's budget. `pk_*` keys are app keys for
+> Pollinations' OAuth sign-in and cannot make requests; the generator stops with a hint when one
+> is configured. Requests without a key are rejected, so there is no keyless image tier.
+> GitHub Models was retired on 2026-07-30 and is no longer supported.
 
 ### Interface
 

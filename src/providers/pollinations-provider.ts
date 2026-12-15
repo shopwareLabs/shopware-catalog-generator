@@ -15,8 +15,7 @@ import { logger } from "../utils/index.js";
 
 const BALANCE_TIP = [
     `\n💡 TIP: Your Pollinations account has insufficient pollen balance.`,
-    `   Top up your balance at https://enter.pollinations.ai`,
-    `   Or switch to a secret key (sk_*) which has no balance constraints.`,
+    `   Top up your balance or raise the key's budget at https://enter.pollinations.ai`,
 ];
 
 interface TextErrorTip {
@@ -35,8 +34,8 @@ const TEXT_ERROR_TIPS: TextErrorTip[] = [
         phrase: "Invalid API key",
         lines: [
             `\n💡 TIP: Authentication failed with Pollinations.`,
-            `   Check your AI_API_KEY in .env is correct.`,
-            `   Get a key at https://enter.pollinations.ai`,
+            `   Check your AI_API_KEY in .env is a secret key (sk_).`,
+            `   Create one at https://enter.pollinations.ai/keys`,
         ],
     },
     {
@@ -84,13 +83,19 @@ function logTextApiError(error: unknown): void {
     logger.info(""); // Empty line for readability
 }
 
-/** Pollinations.ai text generation provider (requires API key from enter.pollinations.ai) */
+/**
+ * Requests in parallel. Pollinations limits per model (image models: 60 per minute per user),
+ * 429 responses are retried by executeWithRetry().
+ */
+const POLLINATIONS_CONCURRENCY = 5;
+
+/** Pollinations.ai text generation provider (secret key from enter.pollinations.ai/keys) */
 export class PollinationsTextProvider implements TextProvider {
     private readonly client: OpenAI;
     private readonly model: string;
 
-    readonly isSequential: boolean;
-    readonly maxConcurrency: number;
+    readonly isSequential = false;
+    readonly maxConcurrency = POLLINATIONS_CONCURRENCY;
     readonly name = "pollinations";
     readonly tokenLimit = 32000;
 
@@ -100,16 +105,6 @@ export class PollinationsTextProvider implements TextProvider {
             baseURL: "https://gen.pollinations.ai/v1",
         });
         this.model = model;
-
-        // Secret keys (sk_*) have no rate limits - enable parallel processing
-        // Publishable keys (pk_*) - sequential only
-        if (apiKey.startsWith("sk_")) {
-            this.isSequential = false;
-            this.maxConcurrency = 5;
-        } else {
-            this.isSequential = true;
-            this.maxConcurrency = 1;
-        }
     }
 
     async generateCompletion(
@@ -181,43 +176,43 @@ async function readErrorMessage(response: Response): Promise<string | null> {
     }
 }
 
-async function fetchWithTimeout(url: string, timeoutMs: number): Promise<Response> {
+async function fetchWithTimeout(
+    url: string,
+    headers: Record<string, string>,
+    timeoutMs: number
+): Promise<Response> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {
-        return await fetch(url, { signal: controller.signal });
+        return await fetch(url, { headers, signal: controller.signal });
     } finally {
         clearTimeout(timeoutId);
     }
 }
 
-/** Pollinations.ai image generation provider. Works without API key (free, rate-limited). */
+/**
+ * Pollinations.ai image generation provider. Needs a secret key (sk_): requests without
+ * a key are rejected with 401.
+ */
 export class PollinationsImageProvider implements ImageProvider {
-    readonly isSequential: boolean;
-    readonly maxConcurrency: number;
+    readonly isSequential = false;
+    readonly maxConcurrency = POLLINATIONS_CONCURRENCY;
     readonly name = "pollinations";
 
     private readonly apiKey: string;
     private readonly model: string;
 
-    constructor(apiKey: string = "", model: string = DEFAULT_POLLINATIONS_IMAGE_MODEL) {
+    constructor(apiKey: string, model: string = DEFAULT_POLLINATIONS_IMAGE_MODEL) {
         this.apiKey = apiKey;
         this.model = model;
-
-        if (apiKey.startsWith("sk_")) {
-            this.isSequential = false;
-            this.maxConcurrency = 5;
-        } else {
-            // No key or pk_ key — sequential with limited parallelism
-            this.isSequential = true;
-            this.maxConcurrency = 2;
-        }
     }
 
     async generateImage(prompt: string, options?: ImageGenerationOptions): Promise<string | null> {
         try {
+            // Key in the header, not the URL: URLs end up in logs and error messages
             const response = await fetchWithTimeout(
                 this.imageUrl(prompt, options),
+                { Authorization: `Bearer ${this.apiKey}` },
                 IMAGE_TIMEOUT_MS
             );
             if (!response.ok) {
@@ -237,8 +232,7 @@ export class PollinationsImageProvider implements ImageProvider {
         const encodedPrompt = encodeURIComponent(prompt.slice(0, MAX_PROMPT_LENGTH));
         const width = options?.width ?? 1792;
         const height = options?.height ?? 1024;
-        const keyParam = this.apiKey ? `&key=${this.apiKey}` : "";
-        return `https://gen.pollinations.ai/image/${encodedPrompt}?width=${width}&height=${height}&model=${this.model}${keyParam}`;
+        return `https://gen.pollinations.ai/image/${encodedPrompt}?width=${width}&height=${height}&model=${this.model}`;
     }
 
     private logRequestFailure(error: unknown): void {
@@ -289,7 +283,8 @@ export class PollinationsImageProvider implements ImageProvider {
         }
         if (status === 401) {
             return [
-                `\n💡 TIP: Authentication failed. Check your API key at https://enter.pollinations.ai`,
+                `\n💡 TIP: Authentication failed. Pollinations images need a secret key (sk_).`,
+                `   Create one at https://enter.pollinations.ai/keys`,
             ];
         }
         if (status === 429) {
@@ -298,7 +293,7 @@ export class PollinationsImageProvider implements ImageProvider {
         return [];
     }
 
-    /** Free image models other than the current one */
+    /** Image models other than the current one */
     private alternativeModels(): string[] {
         return POLLINATIONS_IMAGE_MODELS.filter((m) => m !== this.model);
     }
