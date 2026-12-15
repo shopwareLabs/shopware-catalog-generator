@@ -35,7 +35,10 @@ export const HOME_LISTING_PAGE: CmsPageFixture = {
                                 media: { source: "static", value: null },
                                 displayMode: { source: "static", value: "cover" },
                                 minHeight: { source: "static", value: "340px" },
-                                verticalAlign: { source: "static", value: "center" },
+                                // No vertical alignment with "cover": Shopware 6.5 wraps the image in an
+                                // alignment div that collapses to zero width, so the hero disappears.
+                                // 6.6+ ignores verticalAlign for cover images anyway.
+                                verticalAlign: { source: "static", value: null },
                                 horizontalAlign: { source: "static", value: "center" },
                                 url: { source: "static", value: null },
                                 newTab: { source: "static", value: false },
