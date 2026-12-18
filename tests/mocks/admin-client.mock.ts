@@ -34,5 +34,6 @@ export function createMockAdminClientWithInvoke(
     return {
         invoke: mock(invoke),
         getSessionData: () => ({ accessToken: "test-token" }),
+        setSessionData: mock(() => {}),
     } as unknown as AdminApiClient;
 }
