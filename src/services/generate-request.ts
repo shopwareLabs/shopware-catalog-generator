@@ -25,6 +25,8 @@ export interface GenerateInput {
     products?: number;
     dryRun?: boolean;
     noTemplate?: boolean;
+    /** Leave the shop unindexed after the post-processors (index it yourself afterwards) */
+    skipReindex?: boolean;
     /** "all", "none" or comma-separated locales */
     languages?: string;
     variants?: VariantSettingOverrides;
@@ -55,6 +57,13 @@ export const generateRequestParams = {
         .describe("Number of products to generate (default: 90)"),
     dryRun: z.boolean().optional().describe("Preview actions without making changes"),
     noTemplate: z.boolean().optional().describe("Skip checking for pre-generated templates"),
+    skipReindex: z
+        .boolean()
+        .optional()
+        .describe(
+            "Do not index the shop after the post-processors. The storefront is incomplete until " +
+                "you run bin/console dal:refresh:index (for chained runs and large catalogs)"
+        ),
     languages: z
         .string()
         .optional()
@@ -73,6 +82,7 @@ export interface GenerateParams extends VariantSettingArgs {
     products?: number;
     dryRun?: boolean;
     noTemplate?: boolean;
+    skipReindex?: boolean;
     languages?: string;
 }
 
@@ -84,6 +94,7 @@ export function generateInputFromParams(params: GenerateParams): GenerateInput {
         products: params.products,
         dryRun: params.dryRun,
         noTemplate: params.noTemplate,
+        skipReindex: params.skipReindex,
         languages: params.languages,
         variants: variantOverridesFromParams(params),
     };
@@ -122,6 +133,7 @@ export function buildGenerateRequest(
                 products: input.products ?? 90,
                 dryRun: input.dryRun ?? false,
                 noTemplate: input.noTemplate ?? false,
+                skipReindex: input.skipReindex ?? false,
                 languages: languages.selection,
                 variants,
             },

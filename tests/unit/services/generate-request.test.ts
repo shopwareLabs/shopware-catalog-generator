@@ -15,6 +15,7 @@ describe("buildGenerateRequest", () => {
                     products: 90,
                     dryRun: false,
                     noTemplate: false,
+                    skipReindex: false,
                     languages: undefined,
                     variants: {},
                 },

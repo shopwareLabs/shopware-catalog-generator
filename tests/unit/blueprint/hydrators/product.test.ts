@@ -259,6 +259,7 @@ describe("ProductHydrator.hydrateProducts", () => {
                     category: "Lamps",
                     productId: "p1",
                     colors: ["Navy", "Teal"],
+                    properties: [{ group: "Color", value: "Navy" }],
                 },
             },
         ]);

@@ -344,7 +344,7 @@ function validateCategoryAssignments(blueprint: HydratedBlueprint): BlueprintVal
 
     return [
         issueForAffected(
-            blueprint.products.filter((p) => !assigned.includes(p)).map((p) => p.id),
+            blueprint.products.filter((p) => !p.categoryIds?.length).map((p) => p.id),
             (count) => ({
                 type: "error",
                 code: "PRODUCTS_NO_CATEGORIES",

@@ -7,7 +7,11 @@
 
 import type { VariantSettingOverrides } from "../blueprint/index.js";
 import type { DataCache } from "../cache.js";
-import type { PostProcessorContext, PostProcessorResult } from "../post-processors/index.js";
+import type {
+    CatalogSlices,
+    PostProcessorContext,
+    PostProcessorResult,
+} from "../post-processors/index.js";
 import type { DataHydrator, ShopwareCapabilities } from "../shopware/index.js";
 import type {
     HydratedBlueprint,
@@ -21,12 +25,20 @@ import type { ShopwareConnection } from "./shopware-context.js";
 import {
     applyColorSystem,
     applyPriceDisplay,
+    catalogProductCount,
+    catalogSlice,
+    catalogSliceCount,
     formatPriceDisplay,
     hasVariantOverrides,
     mergeSynonymPropertyGroups,
 } from "../blueprint/index.js";
 import { createCacheFromEnv } from "../cache.js";
-import { DEFAULT_PROCESSOR_OPTIONS, registry, runProcessors } from "../post-processors/index.js";
+import {
+    DEFAULT_PROCESSOR_OPTIONS,
+    registry,
+    runProcessors,
+    runProcessorsInSlices,
+} from "../post-processors/index.js";
 import {
     buildPropertyMaps,
     detectShopwareCapabilities,
@@ -68,6 +80,8 @@ export interface GenerateOptions {
     inspirationUrl?: string;
     /** Upload only, no post-processors */
     skipProcessors?: boolean;
+    /** Leave the shop unindexed after the post-processors (index it yourself afterwards) */
+    skipReindex?: boolean;
     /** Shopware to upload to (default: SW_ENV_URL integration) */
     connection?: ShopwareConnection;
     /** Live progress for callers that report while the run is going (HTTP server) */
@@ -306,11 +320,16 @@ async function syncToShopware(
             imageProvider: deps.imageProvider,
             api: deps.apiHelpers,
             shopware,
-            options: { ...DEFAULT_PROCESSOR_OPTIONS, dryRun: false },
+            options: {
+                ...DEFAULT_PROCESSOR_OPTIONS,
+                dryRun: false,
+                skipReindex: Boolean(options.skipReindex),
+            },
         },
         Boolean(options.skipProcessors),
         out,
-        progress
+        progress,
+        upload.slices
     );
 
     const storefrontUrls = await getSalesChannelDomainUrls(deps.apiHelpers, upload.salesChannel.id);
@@ -336,7 +355,10 @@ interface UploadInput {
 interface UploadResult {
     salesChannel: SalesChannelFull;
     categories: number;
+    /** Summed over the slices uploaded so far */
     productSync: ProductSyncResult;
+    /** Upload slices: slice 0 is uploaded, `load` uploads the others (scaled catalogs) */
+    slices: CatalogSlices;
 }
 
 /** Step 3: SalesChannel, categories, property groups and products */
@@ -378,31 +400,67 @@ async function uploadCatalog(
 
     // A rejected batch does not stop the run: post-processors still finish the products that
     // were uploaded, and the error line at the end makes the CLI exit non-zero.
-    const productSync = await syncProducts(
-        dataHydrator,
-        blueprint,
-        salesChannel,
-        categoryIdMap,
-        propertyMaps.propertyOptionMap,
-        shopware
-    );
-    out.push(`  Synced ${productSync.synced} of ${blueprint.products.length} products`);
+    const productSync: ProductSyncResult = { synced: 0, failed: 0 };
+    const uploadSlice = async (index: number): Promise<HydratedBlueprint> => {
+        const slice = catalogSlice(blueprint, index);
+        const result = await syncProducts(
+            dataHydrator,
+            slice,
+            salesChannel,
+            categoryIdMap,
+            propertyMaps.propertyOptionMap,
+            shopware
+        );
+        productSync.synced += result.synced;
+        productSync.failed += result.failed;
+        out.push(formatSliceSync(result, slice, blueprint, index));
+        return slice;
+    };
+    const first = await uploadSlice(0);
     progress("upload", 4, 4);
 
-    return { salesChannel, categories: categoryIdMap.size, productSync };
+    const slices: CatalogSlices = {
+        count: catalogSliceCount(blueprint),
+        load: async (index) => (index === 0 ? first : uploadSlice(index)),
+    };
+    return { salesChannel, categories: categoryIdMap.size, productSync, slices };
 }
 
-/** Step 4: every registered post-processor, unless skipped */
+/** "Synced n of m products", with the slice for a scaled catalog */
+function formatSliceSync(
+    result: ProductSyncResult,
+    slice: HydratedBlueprint,
+    blueprint: HydratedBlueprint,
+    index: number
+): string {
+    const count = catalogSliceCount(blueprint);
+    if (count === 1) return `  Synced ${result.synced} of ${slice.products.length} products`;
+    return (
+        `  Synced ${result.synced} of ${slice.products.length} products ` +
+        `(slice ${index + 1}/${count}, catalog ${catalogProductCount(blueprint)})`
+    );
+}
+
+/**
+ * Step 4: every registered post-processor, unless skipped. A scaled catalog uploads and
+ * processes its other slices here, one at a time (also when the processors are skipped).
+ */
 async function runAllProcessors(
     context: PostProcessorContext,
     skip: boolean,
     out: RunOutput,
-    progress: ProgressFn
+    progress: ProgressFn,
+    slices: CatalogSlices
 ): Promise<PostProcessorResult[]> {
     const names = skip ? [] : registry.getNames();
     out.push(skip ? `Skipping post-processors` : `Running post-processors...`);
     progress("processors", 0, names.length);
-    const results = names.length === 0 ? [] : await runProcessors(context, names);
+    const results =
+        slices.count > 1
+            ? await runProcessorsInSlices(context, names, slices)
+            : names.length === 0
+              ? []
+              : await runProcessors(context, names);
     progress("processors", names.length, names.length);
     return results;
 }
@@ -733,10 +791,29 @@ async function runHydration(
     return undefined;
 }
 
+/**
+ * Run the processors of `process`. A scaled catalog runs its per-product processors on every
+ * slice (built in memory, nothing is uploaded); other selections need slice 0 only.
+ */
+async function runSelectedProcessors(
+    context: PostProcessorContext,
+    selected: string[],
+    blueprint: HydratedBlueprint
+): Promise<PostProcessorResult[]> {
+    const count = catalogSliceCount(blueprint);
+    const perSlice = selected.some((name) => registry.get(name)?.perProduct === true);
+    if (count === 1 || !perSlice) return runProcessors(context, selected);
+    return runProcessorsInSlices(context, selected, {
+        count,
+        load: async (index) => catalogSlice(blueprint, index),
+    });
+}
+
 export async function runProcessorsForSalesChannel(
     salesChannelName: string,
     processors: string[],
-    dryRun: boolean
+    dryRun: boolean,
+    { skipReindex = false }: { skipReindex?: boolean } = {}
 ): Promise<string[]> {
     const results: string[] = [`=== Post-Processors ===`, `Name: ${salesChannelName}`, ``];
 
@@ -780,20 +857,18 @@ export async function runProcessorsForSalesChannel(
     if (dryRun) results.push(`(Dry run mode - no changes will be made)`);
     results.push(``);
 
-    const processorResults = await runProcessors(
-        {
-            salesChannelId: salesChannel.id,
-            salesChannelName,
-            blueprint,
-            cache,
-            textProvider: deps.textProvider,
-            imageProvider: deps.imageProvider,
-            api: deps.apiHelpers,
-            shopware: await detectShopwareCapabilities(deps.apiHelpers),
-            options: { ...DEFAULT_PROCESSOR_OPTIONS, dryRun },
-        },
-        selectedProcessors
-    );
+    const context: PostProcessorContext = {
+        salesChannelId: salesChannel.id,
+        salesChannelName,
+        blueprint: catalogSlice(blueprint, 0),
+        cache,
+        textProvider: deps.textProvider,
+        imageProvider: deps.imageProvider,
+        api: deps.apiHelpers,
+        shopware: await detectShopwareCapabilities(deps.apiHelpers),
+        options: { ...DEFAULT_PROCESSOR_OPTIONS, dryRun, skipReindex },
+    };
+    const processorResults = await runSelectedProcessors(context, selectedProcessors, blueprint);
 
     const totalProcessed = processorResults.reduce((sum, r) => sum + r.processed, 0);
     const totalErrors = processorResults.reduce((sum, r) => sum + r.errors.length, 0);

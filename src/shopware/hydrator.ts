@@ -38,6 +38,7 @@ import {
     generateSubdomainUrl,
     generateUUID,
     logger,
+    productNumberFor,
     validateSubdomainName,
 } from "../utils/index.js";
 import { ShopwareClient, toCloneSource } from "./client.js";
@@ -157,6 +158,15 @@ function salesChannelPayload(
  * Shopware data hydrator - creates products, categories, and property groups.
  * Uses the official @shopware/api-client invoke() for all API calls.
  */
+/** Rows between two progress lines of the product upload */
+const UPLOAD_PROGRESS_EVERY = 5000;
+
+/** Progress line every 5,000 products, so large uploads do not run silently for minutes */
+export function logUploadProgress(done: number, total: number): void {
+    if (done === total || done % UPLOAD_PROGRESS_EVERY !== 0) return;
+    logger.info(`  Uploaded ${done} of ${total} products...`, { cli: true });
+}
+
 export class ShopwareHydrator extends ShopwareClient {
     /**
      * Create or get existing product category
@@ -616,6 +626,7 @@ export class ShopwareHydrator extends ShopwareClient {
             try {
                 await this.sync([{ entity: "product", action: "upsert", payload: batch }]);
                 created += batch.length;
+                logUploadProgress(i + batch.length, productPayload.length);
             } catch (error) {
                 logger.apiError("_action/sync (products)", 400, {
                     request: batch.slice(0, 2),
@@ -680,7 +691,7 @@ export class ShopwareHydrator extends ShopwareClient {
 
             const product: ProductSyncPayload = {
                 id: UUID,
-                productNumber: `AI-${UUID}`,
+                productNumber: productNumberFor(UUID),
                 name: p.name,
                 description: p.description,
                 stock: p.stock,
@@ -1698,7 +1709,7 @@ function buildDirectProductPayload(
 ): ProductSyncPayload {
     return {
         id: p.id,
-        productNumber: `AI-${p.id}`,
+        productNumber: productNumberFor(p.id),
         name: p.name,
         description: p.description,
         stock: p.stock,

@@ -1,6 +1,6 @@
 # Plan: load-test catalogs (push generator and Shopware to their limits)
 
-Status: planned (2026-12-15)
+Status: Phase B in progress (2026-12-16)
 
 ## Goal
 
@@ -89,6 +89,26 @@ Two separate questions:
 - Validation accepts the generated names (no placeholders), so the normal upload runs.
 - CLI + MCP + server parity as usual.
 
+**Progress (2026-12-16): first step done, not uploaded to a shop yet.**
+
+- `blueprint scale --name=<new> --seed=<store> --products=N` (MCP `blueprint_scale`) copies a
+  hydrated seed (cache or published template) to N products, no AI. Code:
+  `src/blueprint/scale.ts` (`scaleCatalog`, pure) and `src/services/scale-service.ts`.
+- Copy k gets its own category tree (top-level names "Audio 2", ...), product names
+  "… Series 0001", seeded price ±20%, new EAN, deterministic IDs. Copy 0 is the seed.
+- `metadata.imageSourceId` is in place. The `images` processor links the source media to the
+  copies in sync batches of 250 (`shared-product-images.ts`). The `variant-images` processor
+  uploads each colour image once and sets the galleries of every copy's variants.
+- The server has no blueprint endpoints, so parity is CLI + MCP only.
+- Local run without Shopware (electronics template, 90 products): 1,000 products in 0.9 s,
+  155 MB peak RSS, 41 MB on disk; 10,000 products in 4.3 s, 570 MB peak RSS, 133 MB on disk.
+  Validation passes.
+- Open: shape flags (category depth/width, property groups, higher variant limits), products in
+  leaf categories, the upload itself (Phase A fixes first).
+- Risk found on the way: variant product numbers use the first 8 hex characters of the parent
+  ID (`variant-processor.ts`). With many copies of the same seed product (same options), a
+  prefix clash gives a duplicate product number. Fix before large variant runs.
+
 ### Phase C: measure
 
 - Per phase: wall time, peak memory (`process.memoryUsage()`), cache size on disk, Shopware
@@ -99,7 +119,358 @@ Two separate questions:
   (categories, options, variants), until something breaks. Record the first failure.
 - Local sw-dev lane only, never a shared shop. Clean up afterwards (store + media, all lanes).
 
+### Production-like lane
+
+Measure against a lane tuned like a production shop, not the dev defaults (the lanes run
+`APP_ENV=dev` with debug on). Source:
+[Performance tweaks](https://developer.shopware.com/docs/guides/hosting/performance/performance-tweaks.html).
+Apply to the 6.6 lane first, the same set to 6.7 later, and record the active set with each run.
+
+- `APP_ENV=prod`, debug off; env dumped with `bin/console dotenv:dump prod`
+- PHP: `opcache.validate_timestamps=0`, `zend.assertions=-1`, `realpath_cache_ttl=3600`
+- MySQL: `group_concat_max_len` ≥ 320000, no `ONLY_FULL_GROUP_BY`
+- Redis for cache, delayed cache invalidation (`shopware.cache.invalidation.delay_options`),
+  increment storage (or `array`), locks and number ranges
+- Cache and cart compression: `shopware.cache.cache_compression: true`, `zstd`;
+  `shopware.cart.compress: true`, `zstd`
+- Monolog: `main.level: error`, `buffer_size: 30` (`config/packages/prod/monolog.yaml`)
+- Mails through the message queue
+- Optional, with trade-offs: `shopware.product_stream.indexing: false`,
+  `core.listing.partialDataLoading`, OpenSearch with `SHOPWARE_ES_THROW_EXCEPTION=1`
+- To check in the 6.6 source before applying: admin worker off plus real
+  `messenger:consume` workers and the scheduled task runner (the page does not cover them)
+
+Compare runs with and without OpenSearch: listing, search and filters change the most there.
+Decided 2026-12-16: from 10k on, every ramp step runs once without and once with OpenSearch
+(same catalog, same lane settings). Switching follows the sw-dev README ("OpenSearch (opt-in
+per lane)"): `COMPOSE_PROFILES=opensearch` in the checkout `.env`, `SHOPWARE_ES_ENABLED`,
+`SHOPWARE_ES_INDEXING_ENABLED` and `SHOPWARE_ADMIN_ES_ENABLED` in `sw66.yaml`, `podman compose
+up -d`, then `es:index --no-queue` and `es:admin:index --no-queue` (admin search is measured
+too; record both index times). Recreating web stops the
+workers, start them again. OpenSearch takes about 1.5 GB of the shared 16 GB VM, so other
+lanes stay stopped during these runs.
+
+**Applied on lane 66 (v6.6.10.34, 2026-12-16):**
+
+- `~/shopware-dev/instances/sw66.yaml` (web environment): `APP_ENV=prod`, `PHP_PROFILER=''`
+  (no Xdebug), `PHP_OPCACHE_VALIDATE_TIMESTAMPS=0`, opcache 256 MB / 20k files,
+  `FPM_PM_MAX_CHILDREN=12`. Then `sw-dev compose recreate-web sw66`.
+- `config/packages/loadtest.yaml` in the lane checkout (git-ignored): Redis (Valkey) for app
+  cache, sessions, lock, delayed invalidation, cart and number ranges; increment storage
+  `array`; admin worker off; cache and cart compression `zstd`.
+- Already as recommended: `zend.assertions=-1`, `realpath_cache_ttl=3600`, MariaDB 10.11 with
+  `group_concat_max_len=320000`, no `ONLY_FULL_GROUP_BY`, 1 GB InnoDB buffer pool.
+- Workers in the web container (gone after a container recreate, start again):
+  2 × `messenger:consume async low_priority --time-limit=600` in a loop, 1 × `scheduled-task:run`.
+- Not yet: OpenSearch (compose profile `opensearch`, off), monolog buffer tweak (prod default
+  `fingers_crossed` at `error` is in place).
+- Host: podman VM with 8 CPUs and 16 GB RAM, shared with the other lanes.
+- Revert: remove the env lines from `sw66.yaml`, delete `loadtest.yaml`, recreate web.
+
 ## Open
 
 - Shopware server sizing for the lane (PHP memory, MySQL, OpenSearch on or off) changes the
   results; record it with each run.
+- Revert the lane to dev settings after the load tests (other work uses it).
+
+## Run log
+
+### 2026-12-16, lane 66 (v6.6.10.34, production-like, no OpenSearch), 1,000 products
+
+Seed: electronics (local cache), `blueprint scale --products=1000`: 12 copies, 840 categories,
+1.9 s, 151 MB RSS. Upload via `./test-e2e.sh --sw-dev=66 --reuse=loadtest --skip-hydrate
+--languages=none`: 692 s wall in total (the script runs the processors several times).
+
+- Upload: 840 categories, 36 property groups, 1,000 of 1,000 products, no errors.
+- Shopware data: 2,964 product visibilities (1,000 parents + variants), 4,329 reviews,
+  5,557 `product_media` on 765 `media` (copies share the seed images, as planned).
+- First processor pass: reviews 187 s, variants 131 s, images 74 s, variant-images 46 s,
+  cross-selling 43 s; everything else < 16 s.
+- **First failure: `tests/e2e/verify.ts`**, not Shopware. It reads categories and products with
+  `limit: 500` and no paging ("Expected at least 840 categories, found 500"). Same pattern in
+  `checks/catalog-checks.ts` and `checks/price-checks.ts`.
+- Fixed: `verify.ts` pages through every count (500 rows per page, sorted by ID, rows are not
+  kept). The two checks were fine (`price-checks` only loads the role products, the variant
+  query is capped at 5 parents × 100 variants), but the variants check sent all parent batches
+  at once and hit ECONNRESET; it now runs 4 in parallel. Re-run of verify on the 1k store:
+  passed (855 categories, 2,964 products).
+- Fixed: variant product numbers used an 8-char parent ID prefix; copies share option names,
+  so two parents with the same prefix collided (~10% chance at 100k products). They now use
+  the full parent ID.
+
+### 2026-12-16, lane 66 (same settings, no OpenSearch), 10,000 products
+
+`blueprint scale --products=10000 --force`: 112 copies, 7,840 categories, 3.5 s, 570 MB RSS,
+543 MB on disk. Same `test-e2e.sh` command: 4,586 s wall (76 min), exit 1, client peak RSS
+680 MB. Verify did not run, because `generate` failed on processor errors.
+
+- Upload: 7,840 categories in 14 s, 10,000 of 10,000 products in 79 s.
+- Post-processors (one pass, 75 min): reviews 2,004 s, variants 1,864 s, variant-images 619 s,
+  cross-selling 140 s, images 50 s (10,000 products, media linked in bulk), the rest < 32 s.
+  Reviews and variants grow faster than linear (1k: 187 s and 131 s).
+- **Failure 1: Admin API token expiry (401 "Access token could not be verified").** The
+  official client (`@shopware/api-client` 1.8.1) only renews a token once it is expired, with
+  no margin; our 30 s early renewal called `invoke()`, which just sent the old token. Requests
+  that waited behind 12 busy FPM workers reached Shopware after the token expired. Hit
+  reviews, variants (shown as "500") and variant-images. Fixed: the session is marked expired
+  before renewal (one shared renewal for parallel requests, margin 60 s), and a 401 is retried
+  once with a new token.
+- **Failure 2: MySQL deadlock in cross-selling** (SQLSTATE 40001 on `_action/sync`). It was
+  the one processor without `syncWithRetry`. Fixed.
+- Next: re-run 10k with the fixes, then the same with OpenSearch.
+
+**Re-run with the token and cross-selling fixes (same data, not a fresh upload):** 2,855 s wall
+(48 min), exit 1, client peak RSS 636 MB. No 401s, no cross-selling errors. Reviews 1,940 s
+(all reviews are upserted again, stable IDs), variant-images 593 s, variants 182 s (2,997
+existing parents skipped), images 57 s. One error: a deadlock in variant-images (product media
+and covers, written while reviews update the same products). It also synced without retry.
+Fixed: `syncOrThrow` (in `processor-utils.ts`, `syncWithRetry` that throws) is now used by
+cross-selling and variant-images. Both now write with `syncInChunks` (retry per chunk), and `syncOrThrow` was removed.
+
+### 2026-12-16, lane 66: why the processors are slow (indexing per request)
+
+Measured against the 10k `loadtest` data, one sync per request, sequential, samples interleaved:
+
+| Write                           | Default indexing | `indexing-behavior: disable-indexing` | `use-queue-indexing` |
+| ------------------------------- | ---------------- | ------------------------------------- | -------------------- |
+| Review upsert                   | 254 ms median    | 72 ms                                 | 82 ms                |
+| Variant parent upsert (1 field) | 245 ms           | 69 ms                                 | 85 ms                |
+| Simple product upsert (1 field) | 285 ms           | 82 ms                                 | 106 ms               |
+| `search-ids/product-review`     | 54 ms            |                                       |                      |
+
+- Indexing in the request is ~180 ms of ~260 ms per sync. The product upload is batched (79 s);
+  the reviews and variants processors send one sync per product, so they pay it ~10k times.
+- The remaining ~70 ms per request is round trip and DAL overhead: batching is the second lever.
+- Processors read no indexed fields during the run (`cms-testing` already avoids `childCount`).
+  Product streams need `product_stream.indexer` (`api_filter`), verify reads `childCount`, so the
+  reindex has to finish before verify.
+- Decision (user, 2026-12-16): large runs only send `disable-indexing` on processor syncs, then
+  `generate` runs every indexer synchronously and waits. Batch reviews and variants afterwards.
+- Indexer list: `GET /api/_action/cache_info` → `indexers` (registry order, PostUpdateIndexers left
+  out). Sync run: `POST /api/_action/indexing/{name}` with `{offset}`, loop until `finish: true`.
+  **Send back `response.offset.offset`**, not the object: the controller wraps the value in
+  `['offset' => …]`, and a nested object makes the iterator repeat the same batch forever
+  (landing_page.indexer: 8,455 calls without progress).
+- product.indexer: ~500 ms per call of ~50 products.
+- Full synchronous reindex of lane 66 (30,063 products incl. variants, 7.8k+ categories), all
+  20 indexers from `cache_info`: **254 s** total. product.indexer 603 calls / 226 s (~7.5 ms per
+  product), category.indexer 161 calls / 20 s, media.indexer 6 s, the rest under 1 s each.
+  Compared with ~180 ms of indexing per processor sync × ~20k syncs (~60 min), that is ~4 min.
+- Decision update (user, 2026-12-17): **one import path for every run**, not only large ones.
+  Processor syncs always send `disable-indexing`, are chunked, and `runProcessors` reindexes
+  once at the end. Order: chunked-sync helper + indexing switch + reindex, then reviews,
+  variant-images, variants, cross-selling, the unchunked single syncs, image lookups/cleanup.
+- Reviews (user, 2026-12-17): scale copies inherited the seed's `reviewCount`, so 10k products
+  had reviews on ~83% (~37k reviews, the same fixture templates over and over). Later copies now
+  keep them only in a seeded long tail (`COPY_REVIEW_SHARE = 0.1`). New blueprints use a long
+  tail too: 0 (50%), 1-2 (25%), 3-5 (15%), 8-10 (10%); was 17/28/33/22%.
+- 2026-12-17, lane 66, `process --only=reviews` on the existing 10k `loadtest` (old blueprint,
+  83% with reviews): bulk lookup + `syncInChunks` + `disable-indexing` wrote 40,112 reviews for
+  8,335 products in **22.8 s** (was 1,940 s), then the shop reindex took 240.9 s. Whole command
+  265 s, exit 0, 378 MB RSS.
+- 2026-12-17, lane 66, `process --only=variant-images` on the same data: galleries and covers of
+  all products collected first, then `syncInChunks` (`product_media` before `product`, the cover
+  points at the gallery rows). 2,776 variant products, 159 colour images (all already uploaded)
+  in **40.7 s** (was 593-619 s), then the shop reindex took 279.8 s. Whole command 322 s,
+  exit 0, 0 errors, 464 MB RSS.
+- 2026-12-17, lane 66, `process --only=variants` on the same data: property groups resolved per
+  product (cached), existing variants loaded in one bulk search (`equalsAny`, 100 IDs, `includes`
+  keep ~1.4 KB per parent), then deletes, configurator settings, variants and visibilities in
+  chunks. All 2,998 parents were already complete: **9.4 s** (was 182 s), reindex 251.3 s, whole
+  command 262 s, exit 0, 358 MB RSS. Only the check path was measured; variant creation itself
+  is measured in the next fresh 10k run.
+- 2026-12-17, lane 66, `process --only=cross-selling` on the same data: streams of all categories,
+  then all cross-selling entries, in chunks (was one stream sync plus one cross-selling sync per
+  category). Existing streams are now read over all pages: one page of 500 would miss streams at
+  larger catalogs and create a duplicate per re-run. All 10,000 products already had
+  cross-selling: **5.4 s** (was 140 s), reindex 231.5 s, whole command 238 s, exit 0, 276 MB
+  RSS. Again only the check path; creation is measured in the fresh 10k run.
+- 2026-12-17, lane 66: manufacturer assignment and the variant listing config now go through
+  `syncInChunks` (were one sync with every row); translations send one sync per operation of
+  100 rows (were all operations of every language in one request).
+- 2026-12-17, lane 66, `process --only=images` (unchanged code, measured before step 5):
+  **20.5 s** (was 50-57 s with indexing per request), reindex 234.0 s, exit 0, 352 MB RSS.
+  From the log timestamps: 90 products with own images 1.8 s, 29 category banners 5 s, bulk
+  linking of 9,910 copies 13.8 s. Decision: the planned bulk media lookup by file name would
+  save < 2 s here (only seed products have own images), so it is not done now. Found on the
+  way: every run clears and re-uploads all category banners (`uploadAllCategoryBanners` passes
+  `shouldCleanup: true`), so banners are never reused. Pre-existing.
+- Banners fixed (user, 2026-12-17): the media ID comes from the category and a hash of the
+  cached image (`categoryBannerMediaId`), the file name carries the hash. An unchanged banner is
+  reused without writes; a regenerated one (`image fix --type=category`) gets a new media, the
+  category is switched and the old media is deleted unless another category still shows it.
+- 2026-12-17, lane 66, `cleanup --salesChannel=loadtest --delete` before the fresh run:
+  **failed** after 119 s. `deleteProductsInSalesChannel` sent all 10,000 product deletes in one
+  sync, which hit the lane's ~2 min request timeout (the request kept running server-side and
+  deleted most products). Fixed: product and category deletes go in syncs of 250
+  (`deleteInBatches`). The re-run deleted the rest, then the category delete hit a MySQL
+  deadlock (queue workers still indexing the deleted products); the root category delete
+  removed the rest, nothing of `loadtest` was left (verified: 95 categories, 299 products, the
+  Music store). Fixed: cleanup delete batches retry deadlocks and lock timeouts (3 attempts),
+  `isTransientShopwareSyncError` moved to `utils/retry.ts`.
+- `blueprint scale --products=10000 --force` with the review long tail: 5.6 s, 541 MB RSS,
+  892 products with reviews, 4,215 reviews (was 8,335 products, ~40k reviews).
+- 2026-12-17, lane 66, fresh 10k e2e (`test-e2e.sh --reuse=loadtest --skip-hydrate
+  --languages=none`, all bulk writes): **passed**, exit 0, 762 MB RSS, 4,407 s in total.
+  First upload (create path), processors in one pass: variants 39.7 s (2,998 parents),
+  variant-images 45.6 s, images 38.4 s, cross-selling 22.4 s, manufacturers 29.1 s, reviews
+  7.7 s, everything else < 8 s; reindex 357 s. Second pass (check path): variants 11.0 s,
+  cross-selling 7.4 s, images 22.9 s with all 29 banners reused, variant-images 46.3 s.
+  **Finding:** `test-e2e.sh` calls `process` once per step, and each call reindexes the whole
+  shop (323-515 s), so 10 reindexes are ~65 of the 73 minutes. The generator itself needs one.
+- Browser check of that store (user, 2026-12-17): not a usable shop. 336 top-level menu entries
+  (one category tree per copy: "Computers & Tablets 2" ... "112"), names "... Series 0005",
+  product numbers with the full UUID. Fixed in `scale.ts`: the seed tree is used once and every
+  copy goes into its seed product's categories; copies get a model code ("{name} KV-4821",
+  brand initials + seeded number); every store gets short product numbers
+  (`productNumberFor`: `AI-` + 10 base36 characters, variants add the option suffix).
+- Two catalog bugs found in that browser check, not caused by scaling (every store has them):
+    - Blue variant showed "Color family: Gray": `mergeSynonymPropertyGroups` deduped every
+      product's properties by group whenever any synonym merge ran ("Features" into "Feature"),
+      so a variant parent kept only its first colour family. The variant-image processor only
+      sets a variant's family when the parent has it, so all variants inherited "Gray". In the
+      10k store 2,776 of 2,776 colour variant parents had one family. Fixed: only values of a
+      second synonym name are dropped.
+    - The description said "128GB" while the variants were 256GB/1TB/2TB: options of non-colour
+      variant groups were picked at random, without the product's own value. Fixed for new
+      hydrations (own value first, like the default colour). Existing templates keep the mismatch.
+- 2026-12-17, lane 66, rebuilt `loadtest` with the new shape (cleanup 87 s in batches, scale
+  5.7 s, `generate` 605 s with one reindex of 341 s, exit 0; re-run with the family fix 615 s).
+  Browser check: 3 top-level categories plus Testing, product numbers `AI-JL6ORRBTK1-blue-256gb`,
+  every colour variant has its own family, all CMS, Testing and footer pages return 200 with
+  content. Still open:
+    - Listings sort by name, so page 1 of a category is 24 copies of one seed product (a 90-product
+      seed repeats every 90 products).
+    - 75 of 90 seed products have no front view first (the generator shuffled the views), so the
+      cover is often a side or packaging shot. New stores always get the front view first; the
+      templates need new images to change.
+    - The homepage says "1000 Products and 840 Categories": the layout is created once and never
+      updated, and `cleanup --delete` keeps processor entities.
+- Target raised to 1M products (user, 2026-12-17), with no AI spend: one ~90-product seed is
+  reused for every copy, repetition in listings is accepted. Ramp: 100k, streaming scale and
+  upload with 250k, then 1M with and without OpenSearch.
+- 50k limits fixed before the 100k run: cleanup `fetchAllPages` stopped at page 100 (50,000 rows)
+  and asked for a total count; it now reads until a page comes back short. The products-in-category
+  cleanup read only one page of 500. `validateCategoryAssignments` used `assigned.includes(p)`
+  (O(n²)); upload walked the category tree per product category (now one
+  `buildCategoryPathById` map). Category reads with `limit: 500` stay: with one category tree
+  they no longer grow with the product count.
+- 2026-12-17, `blueprint scale --products=100000`: 28.9 s, **4.2 GB RSS**, hydrated blueprint
+  413 MB, cache 1.4 GB. One JSON file in memory will not reach 1M (~4 GB file).
+- 2026-12-17, lane 66, `generate --name=loadtest` with 100k products (90k new): **failed in
+  the reindex**, exit 1, 3,902 s, 5.5 GB RSS. Product upload 100k in ~18 min (~98 products/s,
+  syncs of 50 with indexing on, no progress output until now). Processors: variants 292 s
+  (27,000 new parents), variant-images 393 s, manufacturers 201 s, images 186 s, cross-selling
+  140 s, reviews 39 s (40,607 reviews for 8,404 products); small CMS processors 17 s each (3 s
+  at 10k, they run in parallel with the bulk writes). Reindex: `product.indexer` failed with
+  MySQL 1114 "The table 'product_search_keyword' is full": the podman VM disk (100 GB) was
+  full, 28 KB left. Lane 66 database: 6.1 GB at 100k products, of that
+  `product_search_keyword` 2.5 GB (~25 KB per product), `product` 1.0 GB, `seo_url` 364 MB,
+  `product_keyword_dictionary` 348 MB. Linear: ~60 GB at 1M for this lane alone. The other
+  ~70 GB in the VM are the source volumes and images of the other lanes.
+- VM disk grown to 175 GB (user, 2026-12-17; `podman machine set --disk-size 175`, then
+  `growpart /dev/vda 4` and `xfs_growfs /var`, `/sysroot` is read-only on CoreOS), unused images
+  pruned, `fstrim`: 76 GB free. sw-dev got `lane clean` (regenerable caches, themes, logs,
+  thumbnails opt-in), uncommitted in `~/shopware-dev`.
+- 2026-12-17, lane 66, reindex only (`process --only=translations`) at 100k: **failed again**
+  after 1,038 s. `landing_page.indexer` finished, the next indexer's first iterate request ran
+  17 min and then the connection was reset (ECONNRESET); the retries got ECONNREFUSED. The lane
+  answered again right after (no OOM, containers not restarted, DB volume 6.2 GB). Not yet
+  known: which indexer, and whether the HTTP layer (proxy, PHP timeouts) or the database is the
+  limit. Next: time `bin/console dal:refresh:index` in the lane (no HTTP) and look at the
+  indexer order and the MySQL processlist during the slow call.
+- 2026-12-18, cause of that failure: **not Shopware, not the database.** The indexer after
+  `landing_page` is `product.indexer` (`GET _action/cache_info`). The web container's access log
+  shows it answering a steady 0.43-0.47 s per 50-product batch for the whole 17 minutes, the last
+  one at 19:05:40.38 UTC with 200 (~2,350 of 5,963 batches, so ~40% done). The generator log only prints an indexer when it ends, which made it look like
+  one 17-minute request. At 19:05:51 the shared `sw-dev-https` Caddy proxy was recreated, and the
+  trunk and 6.5 web containers started at 19:05:58: starting a lane runs `sw-dev proxy restart`
+  (`lib/lanes.sh:294`), which dropped the open connection; the retries (250 + 500 ms) hit the
+  proxy before it listened again. Web container: no restart, no OOM. MySQL idle afterwards; one
+  iterate call at offset 0 takes 1.6 s. Fix: iterate calls retry a lost connection for ~1 min
+  (2+4+8+16+32 s; the same offset repeats one batch, which is safe), and long indexers log a line
+  every 1,000 batches.
+- 2026-12-18, lane 66, reindex only at 100k, with the retry fix: **passed**, exit 0, 3,096 s,
+  1.8 GB RSS. The shop has 298,063 product rows (100,092 main products, 197,971 variants), so
+  `product.indexer` ran 5,963 batches of 50 in 3,052 s (~0.51 s per batch, ~98 rows/s, steady
+  from the first to the last 1,000). Everything else together took 42 s, of that `media.indexer`
+  38 s. No connection was lost this time. Linear: 1M main products with the same variant share are
+  ~3M rows, ~8.5 h for `product.indexer` over HTTP. That is the next limit to address
+  (CLI `dal:refresh:index`, queue workers, or several iterate calls in parallel).
+- 2026-12-18, lane 66, browser QA at 100k (298,063 product rows), production-like, no
+  OpenSearch: every page type answers 200 with content (homepage, listings incl. page 50 of
+  1,252, name/price order, product and variant pages, search, Testing > Products and Price
+  display, all six Testing > CMS pages, footer pages). Navigation stays at 3 categories plus
+  Testing. Repeat requests come from the HTTP cache in 20-45 ms; first (uncached) requests:
+  listings 3-6 s, product pages 0.7-1.5 s, CMS pages 0.2-0.3 s, search "tablet" 6.8 s (4,445
+  hits), "wireless headphones" 16.1 s. Uncached listing and search time is the MySQL-only limit
+  to compare with OpenSearch. Known open items still visible: name order shows copies of one
+  seed product side by side, and covers are often side views.
+- 2026-12-18, environment: after a macOS and podman update (podman 6.2.1) the VM's
+  `/etc/subuid` and `/etc/subgid` were empty, so rootless containers could not switch users
+  (`setresgid`, `chown: Invalid argument`), old containers could not start (`devpts`) or be
+  removed (stale overlay temp dirs with files owned by uid 100998). Fixed by restoring
+  `core:100000:1000000`, `podman system migrate`, removing the stale temp dirs as root and
+  recreating the lane 66 containers. Volumes and data were untouched. The reboot also cleared
+  `/tmp` (measure logs, the `m-test` secret, the `sw66.yaml` backup; the diff is in git).
+  sw-dev now checks this at lane start and in `doctor` (`shopware_dev_check_vm_subids`) and
+  prints the fix; it does not run sudo itself.
+- 2026-12-18, lane 66, reindex at 100k inside the lane (no HTTP):
+    - Sequential `bin/console dal:refresh:index --only=product.indexer`: ~92 rows/s, no faster
+      than the Admin API (~98 rows/s). HTTP is not the limit, `product.indexer` itself is.
+    - `dal:refresh:index --use-queue` dispatched 6,089 messages in 4 s. 6
+      `messenger:consume async` workers: the queue shrank by ~8.5 msg/s, later ~2.5 msg/s.
+      10 workers gave no gain (load 9-11 on 8 CPUs).
+    - Those rates understate the work: an `IterateEntityIndexerMessage` handler queues the next
+      iterate message of its indexer (`EntityIndexerRegistry.php:48-72`, 6.6), so the queue
+      count is net and stays flat while work goes on. Duplicate offsets were seen (more than one
+      chain per indexer); the cause was not investigated.
+    - No clean total: the first drain was stopped at the background time limit, the last drain
+      took 508 s for the tail. Afterwards async 0, failed 33 (unchanged from before the test).
+      The next run (250k) measures the total with `reindex_in_lane()`.
+- Changes after these measurements:
+    - `generate` and `process` take `--skip-reindex` (MCP `skipReindex`): no reindex at the end
+      of `runProcessors()`, a "⊘ Reindex skipped" line instead.
+    - `test-e2e.sh` indexed the shop ~10 times per run (one per `process` step). Every step now
+      runs with `--skip-reindex`. On a sw-dev lane `reindex_in_lane()` indexes once at the end
+      (`dal:refresh:index --use-queue`, `E2E_REINDEX_WORKERS` workers, default 6, polls until
+      the async queue is empty, fails when the `failed` count grew). Without a lane the last
+      `process` step reindexes over the API. Not run yet.
+    - Homepage counts ("1000 Products and 840 Categories" at 10k): `cms-home` now rewrites the
+      hero and reference text slots of an existing homepage with the current counts (default
+      language). Page ID and root category assignment stay. `loadCmsPage` moved to
+      `cms/cms-page-loader.ts`, shared with the translations processor.
+- 2026-12-18, streaming scale implemented (unit tests only, no lane run yet): `blueprint scale`
+  saves copy 0 plus `blueprint.scale` (total, slice size, copy-0 → seed IDs), `--slice-size`
+  (default 10,000, rounded up to whole copies). `generate` uploads slice 0, then
+  `runProcessorsInSlices` uploads and processes one slice at a time; per-product processors
+  (`perProduct`) run per slice, the rest with slice 0, one reindex at the end. `process` builds
+  the slices without uploading. Homepage count from the recipe, cleanup over all slice IDs,
+  variant-images cleanup too. Found on the way: reviews and variants read only
+  `metadata/{id}.json`, which copies built in memory do not have; they now fall back to the
+  blueprint metadata (`productMetadata`). Local check (no Shopware): `blueprint scale --products=250000` 1.3 s, 95 MB RSS, 438 KB hydrated blueprint (100k before: 28.9 s, 4.2 GB, 413 MB); building all 25 slices 6.8 s, 460 MB peak RSS, 250,000 unique IDs and names. Not yet measured: upload and processors per slice, and the
+  `images` processor re-checks the 29 category banners on every slice (cost not measured yet).
+- Next: a 250k run on lane 66 with `test-e2e.sh` (one queue reindex in the lane), then 1M, with
+  and without OpenSearch, then lane 67.
+
+### Core issue: a review write reindexes the whole product (https://github.com/shopware/shopware/issues/24401)
+
+- `ProductReviewDefinition::getParentDefinitionClass()` returns `ProductDefinition` (`:56-59`), so
+  `EntityWriteResultFactory::resolveParents` adds the product to the written event and
+  `ProductIndexer::update()` (`:90`) reindexes it fully: inheritance, variant listing, child count,
+  categories, cheapest price, rating average (`:203`), search keywords, streams (`:222`), many-to-many
+  ids, SEO URLs. A review only changes `rating_average`.
+- `ProductStreamUpdater::updateProducts` (`:164-191`) runs one `searchIds` per product stream.
+  Lane 66 has 337 streams (our cross-selling processor creates one per category).
+- `indexing-skip` breakdown, one review re-upsert, n=10, product 52bdb89e…: all updaters 194 ms,
+  without `product.stream` 108 ms, without stream + SEO 102 ms, all but rating average 61 ms,
+  `disable-indexing` 55 ms. A second product measured by a subagent (n=15) gave the same picture.
+- SQL (subagent, MariaDB slow log, 3 requests per mode): 487 statements with indexing vs 17
+  without, 337 of them stream searches; slowest single statement 1.9 ms. No missing index.
+- Trunk source has the same path (`ProductReviewDefinition:62-65`, stream updater still one search
+  per stream, now skips unchanged mapping writes).
+- Proposal: handle review writes with a light path (only `RatingAverageUpdater` + cache
+  invalidation), and/or evaluate streams in one query or only streams whose filters reference
+  changed fields.
+- Our side: one stream per category makes every product write scale with the category count.
+  Check whether cross-selling can share streams.

@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 
-import type { PostProcessorContext } from "../../../src/post-processors/index.js";
+import type { PostProcessor, PostProcessorContext } from "../../../src/post-processors/index.js";
 
 import {
     cleanupProcessors,
@@ -10,12 +10,14 @@ import {
     ReviewProcessor,
     registry,
     runProcessors,
+    runProcessorsInSlices,
     TestingProcessor,
     VariantProcessor,
     VideoProcessor,
 } from "../../../src/post-processors/index.js";
 import { ShopwareCapabilities } from "../../../src/shopware/version.js";
 import { logger } from "../../../src/utils/index.js";
+import { createTestProduct } from "../../helpers/blueprint-factory.js";
 import { TEST_SHOPWARE_VERSION } from "../../helpers/post-processor-context.js";
 import { MockApiHelpers } from "../../mocks/index.js";
 
@@ -270,6 +272,72 @@ describe("runProcessors", () => {
         registry.get = originalGet;
         registry.has = originalHas;
         registry.getAll = originalGetAll;
+        logger.setMcpMode(false);
+    });
+
+    test("skips indexing in processor syncs and indexes the shop once afterwards", async () => {
+        logger.setMcpMode(true);
+        const context = createMockContext();
+        const api = context.api as MockApiHelpers;
+        api.mockGetResponse("_action/cache_info", { indexers: { "product.indexer": [] } });
+        let indexingDuringRun: string | null = "not run";
+        const probe = probeProcessor(() => {
+            indexingDuringRun = api.syncIndexing;
+        });
+
+        await withProcessor(probe, () => runProcessors(context, [probe.name]));
+
+        expect(indexingDuringRun).toBe("disable-indexing");
+        expect(api.syncIndexing).toBeNull();
+        expect(api.getCallsByEndpoint("_action/indexing/product.indexer")).toHaveLength(1);
+        logger.setMcpMode(false);
+    });
+
+    test("reports a failed indexing run as an error result", async () => {
+        logger.setMcpMode(true);
+        const context = createMockContext();
+        const api = context.api as MockApiHelpers;
+        api.mockGetFailure("_action/cache_info", new Error("403"));
+        const probe = probeProcessor(() => {});
+
+        const results = await withProcessor(probe, () => runProcessors(context, [probe.name]));
+
+        const indexing = results.find((result) => result.name === "indexing");
+        expect(indexing?.errors[0]).toContain("Indexing failed");
+        expect(api.syncIndexing).toBeNull();
+        logger.setMcpMode(false);
+    });
+
+    test("keeps indexing off in syncs but leaves the reindex out with skipReindex", async () => {
+        logger.setMcpMode(true);
+        const context = createMockContext();
+        context.options.skipReindex = true;
+        const api = context.api as MockApiHelpers;
+        let indexingDuringRun: string | null = "not run";
+        const probe = probeProcessor(() => {
+            indexingDuringRun = api.syncIndexing;
+        });
+
+        const results = await withProcessor(probe, () => runProcessors(context, [probe.name]));
+
+        expect(indexingDuringRun).toBe("disable-indexing");
+        expect(api.syncIndexing).toBeNull();
+        expect(api.getCallsByEndpoint("_action/cache_info")).toEqual([]);
+        expect(results.find((result) => result.name === "indexing")).toBeUndefined();
+        logger.setMcpMode(false);
+    });
+
+    test("does not touch indexing on a dry run", async () => {
+        logger.setMcpMode(true);
+        const context = createMockContext();
+        context.options.dryRun = true;
+        const api = context.api as MockApiHelpers;
+        const probe = probeProcessor(() => {});
+
+        await withProcessor(probe, () => runProcessors(context, [probe.name]));
+
+        expect(api.syncIndexingHistory).toEqual([]);
+        expect(api.getCallsByEndpoint("_action/cache_info")).toEqual([]);
         logger.setMcpMode(false);
     });
 
@@ -836,5 +904,154 @@ describe("runProcessors ordering (characterization)", () => {
         );
 
         expect(results).toEqual([]);
+    });
+});
+
+/** Processor that runs `onProcess` and reports success */
+function probeProcessor(onProcess: () => void): PostProcessor {
+    return {
+        name: "indexing-probe",
+        description: "Records state during processing",
+        dependsOn: [],
+        process: async () => {
+            onProcess();
+            return { name: "indexing-probe", processed: 1, skipped: 0, errors: [], durationMs: 0 };
+        },
+    };
+}
+
+/** Run `fn` with `processor` registered, then restore the registry */
+async function withProcessor<T>(processor: PostProcessor, fn: () => Promise<T>): Promise<T> {
+    const originalGet = registry.get.bind(registry);
+    const originalHas = registry.has.bind(registry);
+    const originalGetAll = registry.getAll.bind(registry);
+    registry.get = (name: string) => (name === processor.name ? processor : originalGet(name));
+    registry.has = (name: string) => name === processor.name || originalHas(name);
+    registry.getAll = () => [...originalGetAll(), processor];
+    try {
+        return await fn();
+    } finally {
+        registry.get = originalGet;
+        registry.has = originalHas;
+        registry.getAll = originalGetAll;
+    }
+}
+
+describe("runProcessorsInSlices", () => {
+    /** Processor that records the product IDs of each run */
+    function recorder(name: string, perProduct: boolean, runs: string[][]): PostProcessor {
+        return {
+            name,
+            description: name,
+            dependsOn: [],
+            perProduct,
+            process: async (context) => {
+                runs.push(context.blueprint.products.map((p) => p.id));
+                return {
+                    name,
+                    processed: context.blueprint.products.length,
+                    skipped: 0,
+                    errors: [`${name} error`],
+                    durationMs: 1,
+                };
+            },
+        };
+    }
+
+    async function withProcessors<T>(
+        processors: PostProcessor[],
+        fn: () => Promise<T>
+    ): Promise<T> {
+        const [first, ...rest] = processors;
+        if (!first) return fn();
+        return withProcessor(first, () => withProcessors(rest, fn));
+    }
+
+    function sliceOf(
+        context: PostProcessorContext,
+        ids: string[]
+    ): PostProcessorContext["blueprint"] {
+        return {
+            ...context.blueprint,
+            products: ids.map((id) => createTestProduct({ id })),
+        };
+    }
+
+    test("runs per-product processors on every slice, the others on slice 0, and indexes once", async () => {
+        logger.setMcpMode(true);
+        const context = createMockContext();
+        const api = context.api as MockApiHelpers;
+        const productRuns: string[][] = [];
+        const storeRuns: string[][] = [];
+        const loaded: number[] = [];
+        const slices = [["a", "b"], ["c", "d"], ["e"]];
+
+        const results = await withProcessors(
+            [
+                recorder("slice-products", true, productRuns),
+                recorder("slice-store", false, storeRuns),
+            ],
+            () =>
+                runProcessorsInSlices(context, ["slice-products", "slice-store"], {
+                    count: slices.length,
+                    load: async (index) => {
+                        loaded.push(index);
+                        return sliceOf(context, slices[index] ?? []);
+                    },
+                })
+        );
+
+        expect(loaded).toEqual([0, 1, 2]);
+        expect(productRuns).toEqual(slices);
+        expect(storeRuns).toEqual([["a", "b"]]);
+        expect(results.find((r) => r.name === "slice-products")).toMatchObject({
+            name: "slice-products",
+            processed: 5,
+            skipped: 0,
+            errors: ["slice-products error", "slice-products error", "slice-products error"],
+        });
+        expect(results.find((r) => r.name === "slice-store")?.processed).toBe(2);
+        // one reindex at the end: the indexer list is read once
+        expect(api.getCallsByEndpoint("_action/cache_info")).toHaveLength(1);
+        logger.setMcpMode(false);
+    });
+
+    test("loads every slice without processors (upload only) and does not index", async () => {
+        logger.setMcpMode(true);
+        const context = createMockContext();
+        const api = context.api as MockApiHelpers;
+        const loaded: number[] = [];
+
+        const results = await runProcessorsInSlices(context, [], {
+            count: 3,
+            load: async (index) => {
+                loaded.push(index);
+                return sliceOf(context, []);
+            },
+        });
+
+        expect(loaded).toEqual([0, 1, 2]);
+        expect(results).toEqual([]);
+        expect(api.getCallsByEndpoint("_action/cache_info")).toEqual([]);
+        logger.setMcpMode(false);
+    });
+
+    test("leaves the reindex out with skipReindex", async () => {
+        logger.setMcpMode(true);
+        const context = createMockContext();
+        context.options.skipReindex = true;
+        const api = context.api as MockApiHelpers;
+        const runs: string[][] = [];
+
+        await withProcessors([recorder("slice-products", true, runs)], () =>
+            runProcessorsInSlices(context, ["slice-products"], {
+                count: 2,
+                load: async (index) => sliceOf(context, [`p${index}`]),
+            })
+        );
+
+        expect(runs).toEqual([["p0"], ["p1"]]);
+        expect(api.getCallsByEndpoint("_action/cache_info")).toEqual([]);
+        logger.setMcpMode(false);
     });
 });

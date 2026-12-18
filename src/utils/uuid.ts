@@ -53,3 +53,16 @@ export function generateAccessKey(): string {
 export function deterministicUUID(input: string): string {
     return createHash("sha256").update(input).digest("hex").slice(0, 32);
 }
+
+/** Characters of a product number after the prefix (36^10 values: no collision at 1M products) */
+const PRODUCT_NUMBER_LENGTH = 10;
+
+/**
+ * Short, stable product number for a product ID, like a shop SKU: "AI-7K2Q9X4M1A".
+ * Base36 of the SHA-256 of the ID, so the same product always gets the same number.
+ */
+export function productNumberFor(productId: string): string {
+    const hash = BigInt(`0x${createHash("sha256").update(productId).digest("hex").slice(0, 16)}`);
+    const code = hash.toString(36).toUpperCase().padStart(PRODUCT_NUMBER_LENGTH, "0");
+    return `AI-${code.slice(-PRODUCT_NUMBER_LENGTH)}`;
+}

@@ -112,6 +112,19 @@ describe("collectVariantImageTasks", () => {
     test("ignores products without colours", () => {
         expect(collectVariantImageTasks({ products: [createTestProduct()] }, "all")).toEqual([]);
     });
+
+    test("ignores copies that share the images of a source product", () => {
+        const source = colourProduct("p1");
+        const copy = colourProduct("p2");
+        copy.metadata.imageSourceId = "p1";
+
+        const tasks = collectVariantImageTasks({ products: [source, copy] }, "all");
+
+        expect(new Set(tasks.map((t) => t.productId))).toEqual(new Set(["p1"]));
+        expect(
+            countVariantImages({ products: [source, copy] }, DEFAULT_VARIANT_SETTINGS, "all")
+        ).toBe(4);
+    });
 });
 
 describe("countVariantImages", () => {

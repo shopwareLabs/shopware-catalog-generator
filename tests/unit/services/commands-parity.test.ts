@@ -18,6 +18,7 @@ import {
     blueprintFix,
     blueprintHydrate,
     blueprintInspire,
+    blueprintScale,
     blueprintTranslate,
 } from "../../../src/cli/blueprint.js";
 import { processCommand } from "../../../src/cli/generate.js";
@@ -31,6 +32,7 @@ import {
     BLUEPRINT_FIX,
     BLUEPRINT_HYDRATE,
     BLUEPRINT_INSPIRE,
+    BLUEPRINT_SCALE,
     BLUEPRINT_TRANSLATE,
     IMAGE_FIX,
     PROCESS,
@@ -70,6 +72,10 @@ const SURFACES = {
     "blueprint fix": {
         cli: blueprintFix,
         mcp: (a, services) => executeCommandTool(BLUEPRINT_FIX, a, { services }),
+    },
+    "blueprint scale": {
+        cli: blueprintScale,
+        mcp: (a, services) => executeCommandTool(BLUEPRINT_SCALE, a, { services }),
     },
     "image fix": {
         cli: imageFixCommand,
@@ -209,6 +215,24 @@ const CASES: ParityCase[] = [
         mcp: { name: "garden" },
     },
     {
+        command: "blueprint scale",
+        label: "defaults (no force)",
+        cli: ["--name=Load-Test", "--seed=electronics", "--products=1000"],
+        mcp: { name: "Load-Test", seed: "electronics", products: 1000 },
+    },
+    {
+        command: "blueprint scale",
+        label: "force",
+        cli: ["--name=loadtest", "--seed=electronics", "--products=50", "--force"],
+        mcp: { name: "loadtest", seed: "electronics", products: 50, force: true },
+    },
+    {
+        command: "blueprint scale",
+        label: "slice size",
+        cli: ["--name=loadtest", "--seed=electronics", "--products=250000", "--slice-size=5000"],
+        mcp: { name: "loadtest", seed: "electronics", products: 250000, sliceSize: 5000 },
+    },
+    {
         command: "image fix",
         label: "defaults (product)",
         cli: ["--name=garden", "--target=Rose Pot"],
@@ -237,6 +261,12 @@ const CASES: ParityCase[] = [
         label: "selected processors, dry run",
         cli: ["--name=garden", "--only=images,reviews", "--dry-run"],
         mcp: { name: "garden", processors: ["images", "reviews"], dryRun: true },
+    },
+    {
+        command: "process",
+        label: "skip the reindex",
+        cli: ["--name=garden", "--only=reviews", "--skip-reindex"],
+        mcp: { name: "garden", processors: ["reviews"], skipReindex: true },
     },
 ];
 
@@ -288,6 +318,30 @@ const INVALID_CASES: ParityCase[] = [
         label: "missing name",
         cli: [],
         mcp: {},
+    },
+    {
+        command: "blueprint scale",
+        label: "missing seed",
+        cli: ["--name=loadtest", "--products=100"],
+        mcp: { name: "loadtest", products: 100 },
+    },
+    {
+        command: "blueprint scale",
+        label: "missing product count",
+        cli: ["--name=loadtest", "--seed=electronics"],
+        mcp: { name: "loadtest", seed: "electronics" },
+    },
+    {
+        command: "blueprint scale",
+        label: "an invalid slice size",
+        cli: ["--name=loadtest", "--seed=electronics", "--products=100", "--slice-size=0"],
+        mcp: { name: "loadtest", seed: "electronics", products: 100, sliceSize: 0 },
+    },
+    {
+        command: "blueprint scale",
+        label: "an invalid seed name",
+        cli: ["--name=loadtest", "--seed=!!!", "--products=100"],
+        mcp: { name: "loadtest", seed: "!!!", products: 100 },
     },
     {
         command: "blueprint hydrate",

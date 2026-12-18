@@ -57,8 +57,11 @@ interface SearchResponse<T = Record<string, unknown>> {
     data: T[];
 }
 
-/** Refresh the Admin API token when it expires within this window */
-const SESSION_REFRESH_MARGIN_MS = 30_000;
+/**
+ * Renew the Admin API token when it expires within this window. Long enough for a request
+ * that waits behind busy PHP-FPM workers (load-test runs).
+ */
+const SESSION_REFRESH_MARGIN_MS = 60_000;
 
 /** Token getter function type */
 export type TokenGetter = () => Promise<string>;
@@ -71,6 +74,8 @@ export type TokenGetter = () => Promise<string>;
  */
 export interface ShopwareApi {
     setTokenGetter(getter: TokenGetter): void;
+    /** `indexing-behavior` header for `_action/sync` requests, null sends none */
+    setSyncIndexing(behavior: string | null): void;
     capitalizeString(s: string): string;
     searchEntities<T = Record<string, unknown>>(
         entity: string,
@@ -140,6 +145,10 @@ export class ShopwareApiHelpers implements ShopwareApi {
     private client: AdminApiClient;
     private baseURL: string;
     private customTokenGetter: TokenGetter | undefined;
+    /** Token renewal in progress, shared by parallel requests */
+    private renewal: Promise<void> | null = null;
+    /** `indexing-behavior` header sent with `_action/sync` requests */
+    private syncIndexing: string | null = null;
 
     constructor(client: AdminApiClient, baseURL: string, getAccessToken?: TokenGetter) {
         this.client = client;
@@ -152,6 +161,10 @@ export class ShopwareApiHelpers implements ShopwareApi {
      */
     setTokenGetter(getter: TokenGetter): void {
         this.customTokenGetter = getter;
+    }
+
+    setSyncIndexing(behavior: string | null): void {
+        this.syncIndexing = behavior;
     }
 
     /**
@@ -458,7 +471,7 @@ export class ShopwareApiHelpers implements ShopwareApi {
         const response = await this.send(
             "POST",
             endpoint,
-            { "Content-Type": "application/json", Accept: "application/json" },
+            this.postHeaders(endpoint),
             body ? JSON.stringify(body) : undefined,
             REPEATABLE_POST_PREFIXES.some((prefix) => endpoint.startsWith(prefix))
         );
@@ -476,6 +489,12 @@ export class ShopwareApiHelpers implements ShopwareApi {
             return (await response.json()) as T;
         }
         return (await response.text()) as T;
+    }
+
+    private postHeaders(endpoint: string): Record<string, string> {
+        const headers = { "Content-Type": "application/json", Accept: "application/json" };
+        if (!this.syncIndexing || !endpoint.startsWith("_action/sync")) return headers;
+        return { ...headers, "indexing-behavior": this.syncIndexing };
     }
 
     /**
@@ -563,14 +582,29 @@ export class ShopwareApiHelpers implements ShopwareApi {
         body?: string | Buffer,
         repeatable = true
     ): Promise<Response> {
-        const attempt = async (): Promise<Response> =>
-            fetch(`${this.baseURL}/api/${endpoint}`, {
+        let sentToken: string | undefined;
+        const attempt = async (): Promise<Response> => {
+            const auth = await this.getAuthHeadersAsync();
+            sentToken = auth.Authorization;
+            return fetch(`${this.baseURL}/api/${endpoint}`, {
                 method,
-                headers: { ...headers, ...(await this.getAuthHeadersAsync()) },
+                headers: { ...headers, ...auth },
                 body,
             });
-        if (!repeatable) return attempt();
-        return retryOnConnectionError(attempt, `${method} ${endpoint}`);
+        };
+        const sendOnce = (): Promise<Response> =>
+            repeatable ? retryOnConnectionError(attempt, `${method} ${endpoint}`) : attempt();
+
+        const response = await sendOnce();
+        if (response.status !== 401) return response;
+
+        // Shopware rejects an expired token before it runs the request, so one retry with a
+        // new token is safe for every request. Another request may have renewed it already.
+        logger.warn(`${method} ${endpoint}: token rejected (401), retrying with a new token`);
+        if (sentToken === `Bearer ${this.client.getSessionData().accessToken}`) {
+            this.expireSession();
+        }
+        return sendOnce();
     }
 
     /**
@@ -587,11 +621,30 @@ export class ShopwareApiHelpers implements ShopwareApi {
         const expiresSoon = expirationTime <= Date.now() + SESSION_REFRESH_MARGIN_MS;
         if (accessToken && !expiresSoon) return;
 
+        // Parallel requests share one renewal instead of each fetching a token
+        this.renewal ??= this.renewSession().finally(() => {
+            this.renewal = null;
+        });
+        await this.renewal;
+    }
+
+    /**
+     * The official client only renews a token that is already expired, with no margin. A
+     * token that expires in a few seconds was sent as is, and requests that waited in a busy
+     * PHP-FPM queue reached Shopware after it expired (401 in long load-test runs). Marking
+     * the session expired makes the client fetch a new token now.
+     */
+    private async renewSession(): Promise<void> {
+        this.expireSession();
         try {
             await this.client.invoke("infoShopwareVersion get /_info/version", {});
         } catch (error) {
             logger.warn("Could not establish an Admin API session", { data: error });
         }
+    }
+
+    private expireSession(): void {
+        this.client.setSessionData({ ...this.client.getSessionData(), expirationTime: 0 });
     }
 
     private async getAuthHeadersAsync(): Promise<Record<string, string>> {

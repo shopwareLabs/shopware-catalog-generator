@@ -227,6 +227,16 @@ export class MockApiHelpers implements ShopwareApi {
         this.tokenGetter = getter;
     }
 
+    /** Last value passed to setSyncIndexing */
+    syncIndexing: string | null = null;
+    /** Every value passed to setSyncIndexing, in order */
+    syncIndexingHistory: Array<string | null> = [];
+
+    setSyncIndexing(behavior: string | null): void {
+        this.syncIndexing = behavior;
+        this.syncIndexingHistory.push(behavior);
+    }
+
     /**
      * Get the current access token (uses the tokenGetter)
      */

@@ -25,10 +25,17 @@ import {
     createShortHash,
     generateUUID,
     logger,
+    productNumberFor,
     toKebabCase,
     uniqueById,
 } from "../utils/index.js";
-import { errorMessage, syncWithRetry } from "./processor-utils.js";
+import {
+    errorMessage,
+    type OwnedRow,
+    productMetadata,
+    syncOwnedRows,
+    syncWithRetry,
+} from "./processor-utils.js";
 import { applyVariantListing } from "./variant-listing.js";
 import {
     type ExistingVariants,
@@ -76,6 +83,20 @@ interface ExistingVariantData {
     configuratorSettings?: Array<{ id: string; optionId: string }>;
 }
 
+/** A variant product with its resolved property groups */
+interface ResolvedProduct {
+    product: BlueprintProduct;
+    resolution: GroupResolution;
+}
+
+/** A variant product with the changes its variants need */
+interface ProductVariantPlan extends ResolvedProduct {
+    existing: ExistingVariants;
+    plan: VariantReconcilePlan<PropertyOption>;
+}
+
+const NO_VARIANTS: ExistingVariants = { children: [], settings: [] };
+
 /**
  * Variant Processor implementation
  */
@@ -83,6 +104,7 @@ class VariantProcessorImpl implements PostProcessor {
     readonly name = "variants";
     readonly description = "Create product variants in Shopware";
     readonly dependsOn: string[] = ["manufacturers"]; // Run after manufacturers
+    readonly perProduct = true;
 
     // Cache for property groups from Shopware
     private shopwareGroupCache: Map<string, PropertyGroup> = new Map();
@@ -125,10 +147,23 @@ class VariantProcessorImpl implements PostProcessor {
         const errors: string[] = [];
 
         const listed: BlueprintProduct[] = [];
-        for (const product of variantProducts) {
-            const outcome = await this.processVariantProduct(context, product, maxVariants, errors);
-            counts[outcome]++;
-            if (outcome !== "failed") listed.push(product);
+        if (context.options.dryRun) {
+            for (const product of variantProducts) {
+                const outcome = logDryRun(context, product, maxVariants);
+                counts[outcome]++;
+                listed.push(product);
+            }
+        } else {
+            const outcomes = await this.createAllVariants(
+                context,
+                variantProducts,
+                maxVariants,
+                errors
+            );
+            for (const [product, outcome] of outcomes) {
+                counts[outcome]++;
+                if (outcome !== "failed") listed.push(product);
+            }
         }
 
         // After the variants exist: the "Variants from" role points at one of them
@@ -145,72 +180,70 @@ class VariantProcessorImpl implements PostProcessor {
     }
 
     /**
-     * Create the variants of one product. Errors are collected in `errors`.
+     * Create the variants of all products: resolve the property groups per product, load
+     * the existing variants in bulk, then write every change in chunks.
      */
-    private async processVariantProduct(
+    private async createAllVariants(
+        context: PostProcessorContext,
+        products: BlueprintProduct[],
+        maxVariants: number,
+        errors: string[]
+    ): Promise<Map<BlueprintProduct, VariantOutcome>> {
+        const outcomes = new Map<BlueprintProduct, VariantOutcome>();
+        const resolved: ResolvedProduct[] = [];
+        for (const product of products) {
+            const result = await this.resolveProduct(context, product, maxVariants, errors);
+            if (typeof result === "string") outcomes.set(product, result);
+            else resolved.push(result);
+        }
+
+        const existing = await this.fetchExistingVariants(context, resolved, errors);
+        if (!existing) {
+            for (const r of resolved) outcomes.set(r.product, "failed");
+            return outcomes;
+        }
+        const plans = resolved.flatMap((r) => {
+            const plan = planProduct(r, existing.get(r.product.id) ?? NO_VARIANTS);
+            if (!plan) outcomes.set(r.product, "skipped");
+            return plan ? [plan] : [];
+        });
+
+        const failed = await this.writeVariantPlans(context, plans, errors);
+        for (const plan of plans) {
+            const isFailed = failed.has(plan.product.id);
+            outcomes.set(plan.product, isFailed ? "failed" : "processed");
+            if (!isFailed) logCreated(plan);
+        }
+        if (failed.size > 0) {
+            logger.warn(`Failed to create variants for ${failed.size} products`, { cli: true });
+        }
+        return outcomes;
+    }
+
+    /** Variant configs and property groups of one product, or why it is left out */
+    private async resolveProduct(
         context: PostProcessorContext,
         product: BlueprintProduct,
         maxVariants: number,
         errors: string[]
-    ): Promise<VariantOutcome> {
+    ): Promise<ResolvedProduct | VariantOutcome> {
         const variantConfigs = loadVariantConfigs(context, product, maxVariants);
         if (!variantConfigs) return "skipped";
 
-        if (context.options.dryRun) {
-            const groupNames = variantConfigs.map((c) => c.group).join(" + ");
-            logger.info(`      [DRY RUN] ${product.name} -> ${groupNames} variants`, {
-                cli: true,
-            });
-            return "processed";
-        }
-
         try {
-            return await this.createVariantsForProduct(context, product, variantConfigs);
+            const resolution = await this.resolvePropertyGroups(context, variantConfigs);
+            if (resolution.resolved.length > 0) return { product, resolution };
+            logger.info(
+                `      ⊘ ${product.name}: No suitable property groups found${formatIssues(resolution.issues)}`,
+                { cli: true }
+            );
+            return "skipped";
         } catch (error) {
             const errorMsg = `Failed to create variants for ${product.name}: ${errorMessage(error)}`;
             errors.push(errorMsg);
             logger.warn(errorMsg, { cli: true });
             return "failed";
         }
-    }
-
-    /**
-     * Resolve the property groups of a product and create its variants
-     */
-    private async createVariantsForProduct(
-        context: PostProcessorContext,
-        product: BlueprintProduct,
-        variantConfigs: VariantConfig[]
-    ): Promise<VariantOutcome> {
-        const resolution = await this.resolvePropertyGroups(context, variantConfigs);
-        const resolvedGroups = resolution.resolved;
-
-        if (resolvedGroups.length === 0) {
-            logger.info(
-                `      ⊘ ${product.name}: No suitable property groups found${formatIssues(resolution.issues)}`,
-                { cli: true }
-            );
-            return "skipped";
-        }
-
-        const existing = await this.fetchExistingVariants(context, product.id);
-        const combinations = cartesianProduct(resolvedGroups.map((g) => g.selectedOptions));
-        const plan = planVariantReconcile(combinations, existing);
-        if (isVariantPlanEmpty(plan)) {
-            logger.info(`      ⊘ ${product.name}: Already configured as variant product`, {
-                cli: true,
-            });
-            return "skipped";
-        }
-
-        await this.applyVariantPlan(context, product, resolvedGroups, plan);
-
-        const groupNames = resolvedGroups.map((g) => g.group.name).join(" + ");
-        logger.info(
-            `      ✓ ${product.name}: ${describeVariantPlan(plan, existing)} (${groupNames})${formatIssues(resolution.issues)}`,
-            { cli: true }
-        );
-        return "processed";
     }
 
     /**
@@ -347,31 +380,51 @@ class VariantProcessorImpl implements PostProcessor {
     }
 
     /**
-     * Load the child variants (with their options) and configurator settings of a product
+     * Load the child variants (with their options) and configurator settings of all
+     * products in one bulk search. Null when the search fails: creating variants without
+     * knowing the existing ones would add a second set to every parent.
      */
     private async fetchExistingVariants(
         context: PostProcessorContext,
-        productId: string
-    ): Promise<ExistingVariants> {
-        const none: ExistingVariants = { children: [], settings: [] };
+        resolved: ResolvedProduct[],
+        errors: string[]
+    ): Promise<Map<string, ExistingVariants> | null> {
+        if (resolved.length === 0) return new Map();
         try {
-            const productResponse = await apiPost(context, "search/product", {
-                ids: [productId],
+            const rows = await this.searchExistingVariants(
+                context,
+                resolved.map((r) => r.product.id)
+            );
+            return new Map(rows.map((row) => [row.id, toExistingVariants(row)]));
+        } catch (error) {
+            const message = `Variant check failed for ${resolved.length} products: ${errorMessage(error)}`;
+            errors.push(message);
+            logger.warn(message, { cli: true });
+            return null;
+        }
+    }
+
+    private async searchExistingVariants(
+        context: PostProcessorContext,
+        productIds: string[]
+    ): Promise<Array<ExistingVariantData & { id: string }>> {
+        return searchAllByEqualsAny<ExistingVariantData & { id: string }>(
+            context,
+            "product",
+            "id",
+            productIds,
+            {
                 associations: {
                     children: { associations: { options: {} } },
                     configuratorSettings: {},
                 },
-            });
-            if (!productResponse.ok) return none;
-
-            const productData = (await productResponse.json()) as {
-                data?: ExistingVariantData[];
-            };
-            return toExistingVariants(productData.data?.[0]);
-        } catch (error) {
-            logger.warn(`Error checking variants for ${productId}`, { data: error });
-            return none;
-        }
+                includes: {
+                    product: ["id", "children", "options", "configuratorSettings"],
+                    property_group_option: ["id"],
+                    product_configurator_setting: ["id", "optionId"],
+                },
+            }
+        );
     }
 
     /**
@@ -418,171 +471,56 @@ class VariantProcessorImpl implements PostProcessor {
     }
 
     /**
-     * Bring the variants of a product in line with the blueprint: remove stale variants
-     * and settings, add missing configurator settings, create missing variants
+     * Bring the variants of all products in line with the blueprint, one step after the
+     * other: remove stale variants and settings, add missing configurator settings, create
+     * missing variants, make them visible. Each step is written in chunks; a product in a
+     * failed chunk is left out of the later steps. Returns the IDs of failed products.
      */
-    private async applyVariantPlan(
+    private async writeVariantPlans(
         context: PostProcessorContext,
-        product: { id: string; name: string; price: number },
-        resolvedGroups: ResolvedVariantGroup[],
-        plan: VariantReconcilePlan<PropertyOption>
-    ): Promise<void> {
-        await this.deleteStaleVariants(context, product.id, plan);
-        await this.addConfiguratorSettings(context, product.id, plan.missingOptionIds);
-        if (plan.missingCombos.length === 0) return;
-        await this.createVariants(context, product, resolvedGroups, plan.missingCombos);
+        plans: ProductVariantPlan[],
+        errors: string[]
+    ): Promise<Set<string>> {
+        const failed = new Set<string>();
+        const write = (
+            operation: string,
+            entity: string,
+            action: "upsert" | "delete",
+            rows: OwnedRow[]
+        ): Promise<void> => syncOwnedRows(context, operation, entity, action, rows, failed, errors);
+
+        await write("deleteStaleChildren", "product", "delete", staleChildRows(plans));
+        await write(
+            "deleteStaleSettings",
+            "product_configurator_setting",
+            "delete",
+            staleSettingRows(plans)
+        );
+        await write("updateParent", "product", "upsert", configuratorRows(plans));
+        const variants = await this.variantRows(context, plans);
+        await write("createVariants", "product", "upsert", variants);
+        await write(
+            "addVisibility",
+            "product_visibility",
+            "upsert",
+            visibilityRows(variants, context.salesChannelId)
+        );
+        return failed;
     }
 
-    /** Delete children and configurator settings that are no longer in the blueprint */
-    private async deleteStaleVariants(
+    /** One new child variant per missing option combination of every product */
+    private async variantRows(
         context: PostProcessorContext,
-        productId: string,
-        plan: VariantReconcilePlan<PropertyOption>
-    ): Promise<void> {
-        if (plan.staleChildIds.length === 0 && plan.staleSettingIds.length === 0) return;
-
-        // Shopware rejects sync operations with an empty payload
-        const operations = {
-            ...deleteOperation("deleteStaleChildren", "product", plan.staleChildIds),
-            ...deleteOperation(
-                "deleteStaleSettings",
-                "product_configurator_setting",
-                plan.staleSettingIds
-            ),
-        };
-        const response = await syncWithRetry(context, "delete stale variants", operations);
-        if (response.ok) return;
-
-        logger.apiError("_action/sync (delete stale variants)", response.status, {
-            productId,
-            error: response.errorText ?? "Unknown error",
-        });
-        throw new Error(`Failed to delete stale variants: ${response.status}`);
-    }
-
-    /** Add configurator settings for options the parent does not have yet */
-    private async addConfiguratorSettings(
-        context: PostProcessorContext,
-        productId: string,
-        optionIds: string[]
-    ): Promise<void> {
-        if (optionIds.length === 0) return;
-
-        const response = await syncWithRetry(context, "update parent configurator settings", {
-            updateParent: {
-                entity: "product",
-                action: "upsert",
-                payload: [
-                    {
-                        id: productId,
-                        configuratorSettings: optionIds.map((optionId) => ({
-                            id: generateUUID(),
-                            optionId,
-                        })),
-                    },
-                ],
-            },
-        });
-        if (response.ok) return;
-
-        logger.apiError("_action/sync (configuratorSettings)", response.status, {
-            productId,
-            error: response.errorText ?? "Unknown error",
-        });
-        throw new Error(`Failed to update parent product: ${response.status}`);
-    }
-
-    /**
-     * Create one child variant per option combination
-     */
-    private async createVariants(
-        context: PostProcessorContext,
-        product: { id: string; name: string; price: number },
-        resolvedGroups: ResolvedVariantGroup[],
-        combinations: PropertyOption[][]
-    ): Promise<void> {
+        plans: ProductVariantPlan[]
+    ): Promise<OwnedRow[]> {
+        if (!plans.some((p) => p.plan.missingCombos.length > 0)) return [];
         const currencyId = await this.getCurrencyId(context);
-
-        const variantPayload = combinations.map((combo) => {
-            // Calculate combined price modifier
-            let totalModifier = 1;
-            for (let i = 0; i < combo.length; i++) {
-                const option = combo[i];
-                const group = resolvedGroups[i];
-                if (option && group) {
-                    totalModifier *= group.priceModifiers[option.name] || 1;
-                }
-            }
-
-            const variantPrice = Math.round(product.price * totalModifier * 100) / 100;
-            const optionSuffix = combo
-                .map((o) => o.name.toLowerCase().replace(/\s+/g, "-"))
-                .join("-");
-
-            // Shopware productNumber has max 64 chars.
-            // Format: {8-char UUID prefix}-{truncated suffix}-{5-char hash}
-            // The hash of the full suffix guarantees uniqueness even when truncation
-            // causes different option combos to share the same prefix.
-            const prefix = product.id.slice(0, 8);
-            const hashSuffix = createShortHash(optionSuffix, 5);
-            const maxSuffixLength = 64 - prefix.length - 1 - hashSuffix.length - 1; // hyphens between parts
-            const truncatedSuffix = optionSuffix.slice(0, maxSuffixLength);
-
-            return {
-                id: generateUUID(),
-                parentId: product.id,
-                productNumber: `${prefix}-${truncatedSuffix}-${hashSuffix}`,
-                stock: Math.floor(Math.random() * 100) + 10,
-                options: combo.map((o) => ({ id: o.id })),
-                price: [
-                    {
-                        currencyId,
-                        gross: variantPrice,
-                        net: Math.round((variantPrice / 1.19) * 100) / 100,
-                        linked: true,
-                    },
-                ],
-            };
-        });
-
-        const createVariantsResponse = await syncWithRetry(context, "create variants", {
-            createVariants: {
-                entity: "product",
-                action: "upsert",
-                payload: variantPayload,
-            },
-        });
-
-        if (!createVariantsResponse.ok) {
-            const errorText = createVariantsResponse.errorText ?? "Unknown error";
-            logger.apiError("_action/sync (variants)", createVariantsResponse.status, {
-                productId: product.id,
-                error: errorText,
-            });
-            throw new Error(`Failed to create variants: ${createVariantsResponse.status}`);
-        }
-
-        // Step 4: Add visibility to variants
-        const visibilityPayload = variantPayload.map((variant) => ({
-            id: generateUUID(),
-            productId: variant.id,
-            salesChannelId: context.salesChannelId,
-            visibility: 30,
-        }));
-
-        const visibilityResponse = await syncWithRetry(context, "variant visibility", {
-            addVisibility: {
-                entity: "product_visibility",
-                action: "upsert",
-                payload: visibilityPayload,
-            },
-        });
-
-        if (!visibilityResponse.ok) {
-            logger.apiError("_action/sync (variant visibility)", visibilityResponse.status, {
-                error: visibilityResponse.errorText ?? "Unknown error",
-            });
-        }
+        return plans.flatMap(({ product, resolution, plan }) =>
+            plan.missingCombos.map((combo) => ({
+                ownerId: product.id,
+                row: variantRow(product, resolution.resolved, combo, currencyId),
+            }))
+        );
     }
 
     /**
@@ -628,6 +566,24 @@ class VariantProcessorImpl implements PostProcessor {
     }
 }
 
+/** Shopware's limit for product.productNumber */
+const MAX_PRODUCT_NUMBER_LENGTH = 64;
+
+/**
+ * Product number of a variant: the parent's number plus the option names ("AI-7K2Q9X4M1A-blue-256gb").
+ * Option names are unique per group, so the suffix is unique per parent; a 5-char hash of the
+ * full suffix is added only when it has to be cut to fit 64 characters.
+ */
+export function variantProductNumber(parentId: string, combo: PropertyOption[]): string {
+    const parentNumber = productNumberFor(parentId);
+    const optionSuffix = combo.map((o) => o.name.toLowerCase().replace(/\s+/g, "-")).join("-");
+    const full = `${parentNumber}-${optionSuffix}`;
+    if (full.length <= MAX_PRODUCT_NUMBER_LENGTH) return full;
+    const hashSuffix = createShortHash(optionSuffix, 5);
+    const maxSuffixLength = MAX_PRODUCT_NUMBER_LENGTH - parentNumber.length - hashSuffix.length - 2;
+    return `${parentNumber}-${optionSuffix.slice(0, maxSuffixLength)}-${hashSuffix}`;
+}
+
 /**
  * Capped variant configs of a variant product, or null when the product has
  * no cached variant metadata or no configs
@@ -637,8 +593,8 @@ function loadVariantConfigs(
     product: BlueprintProduct,
     maxVariants: number
 ): VariantConfig[] | null {
-    const metadata = context.cache.loadProductMetadata(context.salesChannelName, product.id);
-    if (!metadata?.isVariant) return null;
+    const metadata = productMetadata(context, product);
+    if (!metadata.isVariant) return null;
 
     // Use variantConfigs from metadata (new format)
     const storedConfigs = metadata.variantConfigs ?? product.metadata.variantConfigs;
@@ -646,6 +602,116 @@ function loadVariantConfigs(
 
     const variantConfigs = capVariantConfigs(storedConfigs, maxVariants);
     return variantConfigs.length > 0 ? variantConfigs : null;
+}
+
+/** Log the variant groups of a product in a dry run */
+function logDryRun(
+    context: PostProcessorContext,
+    product: BlueprintProduct,
+    maxVariants: number
+): VariantOutcome {
+    const variantConfigs = loadVariantConfigs(context, product, maxVariants);
+    if (!variantConfigs) return "skipped";
+    const groupNames = variantConfigs.map((c) => c.group).join(" + ");
+    logger.info(`      [DRY RUN] ${product.name} -> ${groupNames} variants`, { cli: true });
+    return "processed";
+}
+
+/** Changes the variants of a product need, or null when it is complete */
+function planProduct(
+    resolved: ResolvedProduct,
+    existing: ExistingVariants
+): ProductVariantPlan | null {
+    const combinations = cartesianProduct(
+        resolved.resolution.resolved.map((g) => g.selectedOptions)
+    );
+    const plan = planVariantReconcile(combinations, existing);
+    if (!isVariantPlanEmpty(plan)) return { ...resolved, existing, plan };
+    logger.info(`      ⊘ ${resolved.product.name}: Already configured as variant product`, {
+        cli: true,
+    });
+    return null;
+}
+
+function logCreated({ product, resolution, existing, plan }: ProductVariantPlan): void {
+    const groupNames = resolution.resolved.map((g) => g.group.name).join(" + ");
+    logger.info(
+        `      ✓ ${product.name}: ${describeVariantPlan(plan, existing)} (${groupNames})${formatIssues(resolution.issues)}`,
+        { cli: true }
+    );
+}
+
+function staleChildRows(plans: ProductVariantPlan[]): OwnedRow[] {
+    return plans.flatMap(({ product, plan }) =>
+        plan.staleChildIds.map((id) => ({ ownerId: product.id, row: { id } }))
+    );
+}
+
+function staleSettingRows(plans: ProductVariantPlan[]): OwnedRow[] {
+    return plans.flatMap(({ product, plan }) =>
+        plan.staleSettingIds.map((id) => ({ ownerId: product.id, row: { id } }))
+    );
+}
+
+/** Parent rows that add the configurator settings the parent does not have yet */
+function configuratorRows(plans: ProductVariantPlan[]): OwnedRow[] {
+    return plans
+        .filter(({ plan }) => plan.missingOptionIds.length > 0)
+        .map(({ product, plan }) => ({
+            ownerId: product.id,
+            row: {
+                id: product.id,
+                configuratorSettings: plan.missingOptionIds.map((optionId) => ({
+                    id: generateUUID(),
+                    optionId,
+                })),
+            },
+        }));
+}
+
+/** Price of a variant: the parent price times the price modifier of each option */
+function variantPrice(
+    price: number,
+    resolvedGroups: ResolvedVariantGroup[],
+    combo: PropertyOption[]
+): number {
+    const modifier = combo.reduce(
+        (total, option, i) => total * (resolvedGroups[i]?.priceModifiers[option.name] || 1),
+        1
+    );
+    return Math.round(price * modifier * 100) / 100;
+}
+
+function variantRow(
+    product: { id: string; price: number },
+    resolvedGroups: ResolvedVariantGroup[],
+    combo: PropertyOption[],
+    currencyId: string
+): Record<string, unknown> {
+    const gross = variantPrice(product.price, resolvedGroups, combo);
+    return {
+        id: generateUUID(),
+        parentId: product.id,
+        productNumber: variantProductNumber(product.id, combo),
+        stock: Math.floor(Math.random() * 100) + 10,
+        options: combo.map((o) => ({ id: o.id })),
+        price: [
+            {
+                currencyId,
+                gross,
+                net: Math.round((gross / 1.19) * 100) / 100,
+                linked: true,
+            },
+        ],
+    };
+}
+
+/** One SalesChannel visibility per new variant */
+function visibilityRows(variants: OwnedRow[], salesChannelId: string): OwnedRow[] {
+    return variants.map(({ ownerId, row }) => ({
+        ownerId,
+        row: { id: generateUUID(), productId: row.id, salesChannelId, visibility: 30 },
+    }));
 }
 
 /** Issue list as log suffix: " (a; b)", or "" when there are none */
@@ -696,16 +762,6 @@ function groupDefinition(
         name: cachedGroup?.name ?? groupName,
         displayType: cachedGroup?.displayType ?? "text",
     };
-}
-
-/** A sync delete operation, or nothing when there are no IDs */
-function deleteOperation(
-    key: string,
-    entity: string,
-    ids: string[]
-): Record<string, { entity: string; action: "delete"; payload: Array<{ id: string }> }> {
-    if (ids.length === 0) return {};
-    return { [key]: { entity, action: "delete", payload: ids.map((id) => ({ id })) } };
 }
 
 /** Option names that the Shopware group does not have yet (case-insensitive, once each), with new IDs */

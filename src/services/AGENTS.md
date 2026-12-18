@@ -17,6 +17,7 @@ No function in this layer calls `console.log` directly.
 services/
 ├── blueprint-service.ts   # createBlueprint, hydrateBlueprint, estimateBlueprintCost, fixBlueprint, inspireBlueprint
 ├── generate-service.ts    # runGenerate, runProcessorsForSalesChannel
+├── scale-service.ts       # scaleBlueprint (load-test catalog from a hydrated seed store, no AI)
 ├── commands.ts            # Command specs (Zod params + run) shared by CLI and MCP, executeCommand
 ├── generate-request.ts    # buildGenerateRequest, generateRequestParams (input → options, all surfaces)
 ├── variant-params.ts      # variantSettingParams (Zod shape for MCP tools and the server body)
@@ -114,6 +115,31 @@ Safety: if a hydrated blueprint already exists and neither `only` nor `force` is
 const desc = resolveCmsStoreDescription("music", blueprint.salesChannel.description, hydratedDesc);
 ```
 
+## scale-service.ts
+
+`scaleBlueprint(name, { seed, products, force }, deps?)` builds a load-test catalog for a new
+SalesChannel from a hydrated seed store. No AI calls.
+
+- Loads the seed's hydrated blueprint from the cache. A missing seed is fetched as a published
+  template (`TemplateFetcher.tryUseTemplate`).
+- `scaleCatalog()` (src/blueprint/scale.ts) builds copy 0 of the seed and the recipe for the
+  rest (`blueprint.scale`, `sliceSize` default 10,000, rounded up to whole copies). Copy 0 is
+  validated with `validateBlueprint` and saved as blueprint and hydrated blueprint; the other
+  copies are never written to disk.
+- Copies the seed's product images to the copy-0 product IDs (colour images and `.json` files
+  too), category banners to the copy-0 category IDs, `cms_media`, `theme_media`,
+  `property_images`, `properties/`, `cms-blueprint.json`, `color-shades.json` and
+  `manufacturers.json`. Translations are not copied.
+- Refuses a target that already has a hydrated blueprint unless `force` is set. `force` moves
+  the old cache to the trash first.
+- `deps.cache` and `deps.useTemplate` are injectable for tests.
+
+Upload with `generate --name=<new store>`: it uses the existing hydrated blueprint. For a
+scaled blueprint `runGenerate` uploads slice 0, then `runProcessorsInSlices` uploads and
+processes the other slices one at a time (also with `skipProcessors`, which only uploads).
+`runProcessorsForSalesChannel` (`process`) builds the slices without uploading them, and only
+when a per-product processor is selected.
+
 ## generate-service.ts
 
 Shared logic for the `generate` (full pipeline) and `process` (post-processors only) commands.
@@ -126,6 +152,10 @@ const { lines, summary } = await runGenerate("music", "Musical instruments", { p
 
 // Run post-processors against an existing SalesChannel
 const lines = await runProcessorsForSalesChannel("music", ["images", "reviews"], false);
+// Same, without the shop reindex at the end (the caller indexes later)
+const lines = await runProcessorsForSalesChannel("music", ["reviews"], false, {
+    skipReindex: true,
+});
 ```
 
 `GenerateOptions`:
@@ -141,6 +171,7 @@ const lines = await runProcessorsForSalesChannel("music", ["images", "reviews"],
 | `clearCache`     | `boolean`                 | `false`           | Clear the SalesChannel cache first (server)                   |
 | `inspirationUrl` | `string`                  | -                 | Crawl this store before the blueprint (server)                |
 | `skipProcessors` | `boolean`                 | `false`           | Upload only, no post-processors (server)                      |
+| `skipReindex`    | `boolean`                 | `false`           | No shop reindex after the post-processors                     |
 | `hooks`          | `GenerateHooks`           | -                 | `onLine` / `onProgress` for live output (server process logs) |
 
 Before translation and upload, `runGenerate` applies the colour system and the price display

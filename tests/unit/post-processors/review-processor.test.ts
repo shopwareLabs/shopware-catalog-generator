@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
 
 import type { ProductMetadata } from "../../../src/types/index.js";
+import type { MockApiHelpers } from "../../mocks/index.js";
 
 import { buildProductReviews } from "../../../src/fixtures/review-data.js";
 import {
@@ -100,7 +101,7 @@ describe("ReviewProcessor", () => {
             expect(result.errors).toHaveLength(0);
         });
 
-        test("handles missing product metadata", async () => {
+        test("uses the blueprint metadata when no metadata file is cached (scale copies)", async () => {
             const blueprint = createTestBlueprint({
                 products: [
                     createTestProduct({
@@ -108,16 +109,21 @@ describe("ReviewProcessor", () => {
                         name: "Product 1",
                         metadata: { reviewCount: 3 },
                     }),
+                    createTestProduct({
+                        id: "p2",
+                        name: "Product 2",
+                        metadata: { reviewCount: 0 },
+                    }),
                 ],
             });
 
             const metadataMap = new Map<string, Partial<ProductMetadata>>();
 
-            const { context } = createTestContext({ blueprint, metadataMap });
+            const { context } = createTestContext({ blueprint, metadataMap, dryRun: true });
             const result = await ReviewProcessor.process(context);
 
+            expect(result.processed).toBe(1);
             expect(result.skipped).toBe(1);
-            expect(result.processed).toBe(0);
         });
 
         test("skips products that already have reviews in Shopware", async () => {
@@ -147,19 +153,17 @@ describe("ReviewProcessor", () => {
                 dryRun: false,
             });
 
-            mockApi.mockPostResponse("search/product-review", {
-                total: 3,
-                data: [{ id: "r1" }],
-            });
+            mockApi.mockSearchResponse("product-review", [{ id: "r1", productId: "p1" }]);
 
-            mockApi.setDefaultPostResponse({ success: true });
             mockApi.mockSyncSuccess();
             const result = await ReviewProcessor.process(context);
 
-            // With MockApiHelpers returning same response for all calls,
-            // both products appear to have reviews (total: 3), so both are skipped
-            expect(result.skipped).toBe(2); // Both skipped due to mock returning existing reviews
-            expect(result.processed).toBe(0);
+            // p1 keeps its legacy review, p2 has none and gets its 5 reviews
+            expect(result.skipped).toBe(1);
+            expect(result.processed).toBe(1);
+            const rows = syncedReviewRows(mockApi);
+            expect(rows).toHaveLength(5);
+            expect(rows.every((row) => row.productId === "p2")).toBe(true);
         });
 
         test("creates reviews when product has no existing reviews", async () => {
@@ -191,8 +195,7 @@ describe("ReviewProcessor", () => {
             expect(result.skipped).toBe(0);
             expect(result.errors).toHaveLength(0);
 
-            // Verify sync was called with reviews
-            expect(mockApi.syncEntitiesMock).toHaveBeenCalled();
+            expect(syncedReviewRows(mockApi)).toHaveLength(3);
         });
 
         test("handles API error when creating reviews", async () => {
@@ -217,13 +220,13 @@ describe("ReviewProcessor", () => {
                 data: [],
             });
 
-            mockApi.syncEntities = mock(async () => {
-                throw new Error("API error");
-            });
+            mockApi.mockPostFailure("_action/sync", new Error("API error"));
             const result = await ReviewProcessor.process(context);
 
             expect(result.processed).toBe(1);
-            expect(result.errors).toEqual(["Failed to create reviews for Product 1: API error"]);
+            expect(result.errors).toEqual([
+                "createReviews failed (rows 1-2 of 2): 500 - API error",
+            ]);
         });
 
         test("reports a product whose metadata cannot be read and continues", async () => {
@@ -462,22 +465,59 @@ describe("ReviewProcessor re-run", () => {
         });
         const metadataMap = new Map<string, Partial<ProductMetadata>>([["p1", { reviewCount: 2 }]]);
         const { context, mockApi } = createTestContext({ blueprint, metadataMap, dryRun: false });
-        mockApi.mockPostResponse("search/product-review", {
-            total: 2,
-            data: [
-                { id: deterministicUUID("review:p1:0") },
-                { id: deterministicUUID("review:p1:1") },
-            ],
-        });
+        mockApi.mockSearchResponse("product-review", [
+            { id: deterministicUUID("review:p1:0"), productId: "p1" },
+            { id: deterministicUUID("review:p1:1"), productId: "p1" },
+        ]);
         mockApi.mockSyncSuccess();
 
         const result = await ReviewProcessor.process(context);
 
         expect(result.processed).toBe(1);
         expect(result.skipped).toBe(0);
-        expect(mockApi.syncEntitiesMock).toHaveBeenCalled();
+        expect(syncedReviewRows(mockApi)).toHaveLength(2);
     });
 });
+
+describe("ReviewProcessor bulk writes", () => {
+    test("looks up existing reviews in bulk and writes them in chunks, not per product", async () => {
+        const products = Array.from({ length: 300 }, (_, i) =>
+            createTestProduct({ id: `p${i}`, name: `Product ${i}` })
+        );
+        const metadataMap = new Map<string, Partial<ProductMetadata>>(
+            products.map((p) => [p.id, { reviewCount: 1 }])
+        );
+        const { context, mockApi } = createTestContext({
+            blueprint: createTestBlueprint({ products }),
+            metadataMap,
+        });
+        mockApi.mockPostResponse("search/product-review", { total: 0, data: [] });
+        mockApi.mockSyncSuccess();
+
+        const result = await ReviewProcessor.process(context);
+
+        expect(result.processed).toBe(300);
+        // 100 product IDs per lookup, 250 rows per sync
+        expect(mockApi.getCallsByEndpoint("search/product-review")).toHaveLength(3);
+        const syncs = mockApi.getCallsByEndpoint("_action/sync");
+        expect(syncs.map((call) => reviewRowsOf(call.body).length)).toEqual([250, 50]);
+    });
+});
+
+/** Review rows of one sync body */
+function reviewRowsOf(body: unknown): Array<Record<string, unknown>> {
+    if (typeof body !== "object" || body === null || !("createReviews" in body)) return [];
+    const operation = body.createReviews;
+    if (typeof operation !== "object" || operation === null || !("payload" in operation)) {
+        return [];
+    }
+    return Array.isArray(operation.payload) ? operation.payload : [];
+}
+
+/** All review rows sent with `_action/sync` */
+function syncedReviewRows(mockApi: MockApiHelpers): Array<Record<string, unknown>> {
+    return mockApi.getCallsByEndpoint("_action/sync").flatMap((call) => reviewRowsOf(call.body));
+}
 
 describe("addReviewOutcome", () => {
     const emptyTally = () => ({

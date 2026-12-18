@@ -28,16 +28,29 @@ export class CLIError extends Error {
 
 export interface CliArgs {
     command: "blueprint" | "generate" | "process" | "image" | "template" | "help";
-    subcommand?: "create" | "estimate" | "hydrate" | "fix" | "inspire" | "translate" | "metadata";
+    subcommand?:
+        | "create"
+        | "estimate"
+        | "hydrate"
+        | "fix"
+        | "inspire"
+        | "translate"
+        | "scale"
+        | "metadata";
     name?: string;
     description?: string;
     url?: string;
+    /** --seed: hydrated store to copy (blueprint scale) */
+    seed?: string;
     products?: number;
+    /** --slice-size: products per upload slice (blueprint scale) */
+    sliceSize?: number;
     target?: string;
     interactive?: boolean;
     only?: string[];
     dryRun?: boolean;
     noTemplate?: boolean;
+    skipReindex?: boolean;
     rehydrate?: boolean;
     type?: string;
     /** --languages: "all", "none" or comma-separated locales */

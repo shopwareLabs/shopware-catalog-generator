@@ -79,6 +79,25 @@ function buildRenames(blueprint: HydratedBlueprint): Map<string, string> {
     return renames;
 }
 
+type ProductProperty = HydratedBlueprint["products"][number]["metadata"]["properties"][number];
+
+/**
+ * Rename the product's properties. When two original names map to the same group, only the
+ * values of the first name stay; several values under one original name all stay.
+ */
+function mergeProductProperties(
+    properties: ProductProperty[],
+    renames: Map<string, string>
+): ProductProperty[] {
+    const sourceOf = new Map<string, string>();
+    return properties.flatMap((p) => {
+        const group = renames.get(p.group) ?? p.group;
+        const source = sourceOf.get(group) ?? p.group;
+        sourceOf.set(group, source);
+        return source === p.group ? [{ ...p, group }] : [];
+    });
+}
+
 /** Merge the options of renamed groups into their target group */
 function mergeGroups(
     groups: BlueprintPropertyGroup[],
@@ -97,17 +116,15 @@ function mergeGroups(
 
 /**
  * Merge synonymous property groups in place (product properties and property groups).
- * A product that had both names keeps the first value.
+ * A product that had both names keeps the values of the name it used first. Groups with
+ * several values per product (e.g. "Color family") keep all of them.
  */
 export function mergeSynonymPropertyGroups(blueprint: HydratedBlueprint): PropertyGroupMerge[] {
     const renames = buildRenames(blueprint);
     if (renames.size === 0) return [];
 
     for (const product of blueprint.products) {
-        const seen = new Set<string>();
-        product.metadata.properties = product.metadata.properties
-            .map((p) => ({ ...p, group: renames.get(p.group) ?? p.group }))
-            .filter((p) => !seen.has(p.group) && seen.add(p.group) !== undefined);
+        product.metadata.properties = mergeProductProperties(product.metadata.properties, renames);
     }
     blueprint.propertyGroups = mergeGroups(blueprint.propertyGroups, renames);
     return [...renames].map(([from, to]) => ({ from, to }));

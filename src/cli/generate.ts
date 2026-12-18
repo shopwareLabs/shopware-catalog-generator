@@ -32,6 +32,7 @@ export function generateInputFromArgs(args: CliArgs): GenerateInput {
         products: args.products,
         dryRun: args.dryRun,
         noTemplate: args.noTemplate,
+        skipReindex: args.skipReindex,
         languages: args.languages,
         variants: args.variants,
     };

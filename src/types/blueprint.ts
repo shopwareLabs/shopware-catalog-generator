@@ -36,6 +36,24 @@ export interface Blueprint {
 
     /** Variant settings (missing in older blueprints, which use the defaults) */
     variants?: VariantSettings;
+
+    /**
+     * Load-test catalog (`blueprint scale`): `products` holds only the first copy of the seed,
+     * the other products are built in memory slice by slice at upload time.
+     */
+    scale?: ScaleRecipe;
+}
+
+/** How a scaled catalog is built from its first copy (`blueprint scale`, no per-product JSON) */
+export interface ScaleRecipe {
+    /** Seed store the catalog was copied from */
+    seed: string;
+    /** Product count of the whole catalog */
+    products: number;
+    /** Products per upload slice (a multiple of the first copy's size) */
+    sliceSize: number;
+    /** First-copy product ID → seed product ID (the IDs of later copies derive from it) */
+    seedProductIds: Record<string, string>;
 }
 
 /** AI-generated brand colors for theme customization (other colors derived via Material Design rules) */
@@ -168,6 +186,13 @@ export interface ProductMetadata {
 
     /** Image descriptions with views and prompts (filled during hydration) */
     imageDescriptions: ImageDescription[];
+
+    /**
+     * Product whose images this product shares (`blueprint scale` copies). The cache holds no
+     * images for this product: the image processors upload the source product's images once
+     * and link the same media to every copy.
+     */
+    imageSourceId?: string;
 
     // Variant generation
     /** Whether this product should have variants */

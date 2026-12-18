@@ -552,6 +552,7 @@ async function resolveUpdatedVariants(
         category: branchName,
         productId: product.id,
         colors: productColorPreferences(update.properties, update.variantColors),
+        properties: update.properties,
     });
 }
 
