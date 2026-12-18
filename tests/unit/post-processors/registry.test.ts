@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 
 import type { PostProcessor, PostProcessorContext } from "../../../src/post-processors/index.js";
 
@@ -1033,6 +1033,102 @@ describe("runProcessorsInSlices", () => {
         expect(loaded).toEqual([0, 1, 2]);
         expect(results).toEqual([]);
         expect(api.getCallsByEndpoint("_action/cache_info")).toEqual([]);
+        logger.setMcpMode(false);
+    });
+
+    test("resumes at slice start: earlier slices are never loaded, store-level processors never run", async () => {
+        logger.setMcpMode(true);
+        const context = createMockContext();
+        const api = context.api as MockApiHelpers;
+        const productRuns: string[][] = [];
+        const storeRuns: string[][] = [];
+        const loaded: number[] = [];
+        const slices = [["a", "b"], ["c", "d"], ["e"]];
+
+        const results = await withProcessors(
+            [
+                recorder("slice-products", true, productRuns),
+                recorder("slice-store", false, storeRuns),
+            ],
+            () =>
+                runProcessorsInSlices(context, ["slice-products", "slice-store"], {
+                    count: slices.length,
+                    start: 1,
+                    load: async (index) => {
+                        loaded.push(index);
+                        return sliceOf(context, slices[index] ?? []);
+                    },
+                })
+        );
+
+        expect(loaded).toEqual([1, 2]);
+        expect(productRuns).toEqual([["c", "d"], ["e"]]);
+        expect(storeRuns).toEqual([]);
+        expect(results.find((r) => r.name === "slice-products")).toMatchObject({
+            processed: 3,
+            errors: ["slice-products error", "slice-products error"],
+        });
+        expect(results.some((r) => r.name === "slice-store")).toBe(false);
+        expect(api.getCallsByEndpoint("_action/cache_info")).toHaveLength(1);
+        logger.setMcpMode(false);
+    });
+
+    test("logs which slices a resumed run skips", async () => {
+        const lines: string[] = [];
+        const info = spyOn(logger, "info").mockImplementation((message: string) => {
+            lines.push(message);
+        });
+        const context = createMockContext();
+        context.options.skipReindex = true;
+        try {
+            for (const start of [1, 5]) {
+                await runProcessorsInSlices(context, [], {
+                    count: 25,
+                    start,
+                    load: async () => sliceOf(context, []),
+                });
+            }
+        } finally {
+            info.mockRestore();
+        }
+
+        expect(lines).toContain("Resuming at slice 2/25 (slice 1 skipped)");
+        expect(lines).toContain("Resuming at slice 6/25 (slices 1-5 skipped)");
+        expect(lines.filter((l) => l.startsWith("Slice 1/"))).toEqual([]);
+    });
+
+    test("gives later slices the whole selection as activeProcessors", async () => {
+        logger.setMcpMode(true);
+        const context = createMockContext();
+        context.options.skipReindex = true;
+        const active: (string[] | undefined)[] = [];
+        const probe: PostProcessor = {
+            name: "slice-active",
+            description: "Records activeProcessors",
+            dependsOn: [],
+            perProduct: true,
+            process: async (ctx) => {
+                active.push(ctx.options.activeProcessors);
+                return {
+                    name: "slice-active",
+                    processed: 0,
+                    skipped: 0,
+                    errors: [],
+                    durationMs: 0,
+                };
+            },
+        };
+        const store = recorder("slice-store", false, []);
+
+        await withProcessors([probe, store], () =>
+            runProcessorsInSlices(context, ["slice-active", "slice-store"], {
+                count: 3,
+                start: 2,
+                load: async (index) => sliceOf(context, [`p${index}`]),
+            })
+        );
+
+        expect(active).toEqual([["slice-active", "slice-store"]]);
         logger.setMcpMode(false);
     });
 

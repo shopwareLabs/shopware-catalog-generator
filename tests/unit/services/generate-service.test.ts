@@ -11,7 +11,9 @@ import {
     formatProcessorErrorLine,
     formatProductSyncErrorLine,
     formatStorefrontLine,
+    planSliceUpload,
     runGenerate,
+    runProcessorsForSalesChannel,
 } from "../../../src/services/generate-service.js";
 import {
     createTestBlueprint,
@@ -77,6 +79,101 @@ describe("formatStorefrontLine", () => {
 
     test("says so when no domain could be read", () => {
         expect(formatStorefrontLine([])).toBe("Storefront: no domains found");
+    });
+});
+
+function scaleRecipe(products: number, sliceSize: number): HydratedBlueprint["scale"] {
+    return { seed: "seed", products, sliceSize, seedProductIds: {} };
+}
+
+describe("planSliceUpload", () => {
+    function recordingUpload(uploaded: number[]): (index: number) => Promise<HydratedBlueprint> {
+        return async (index) => {
+            uploaded.push(index);
+            return createTestBlueprint({ products: [createTestProduct({ id: `p${index}` })] });
+        };
+    }
+
+    test("uploads slice 0 at once and every other slice when it is loaded", async () => {
+        const uploaded: number[] = [];
+
+        const slices = await planSliceUpload(3, 0, recordingUpload(uploaded));
+        expect(uploaded).toEqual([0]);
+        expect(slices).toMatchObject({ count: 3, start: 0 });
+
+        expect((await slices.load(0)).products[0]?.id).toBe("p0");
+        await slices.load(1);
+        expect(uploaded).toEqual([0, 1]);
+    });
+
+    test("a resumed run uploads its first slice at once and never the ones before", async () => {
+        const uploaded: number[] = [];
+
+        const slices = await planSliceUpload(25, 5, recordingUpload(uploaded));
+        expect(uploaded).toEqual([5]);
+        expect(slices).toMatchObject({ count: 25, start: 5 });
+
+        expect((await slices.load(5)).products[0]?.id).toBe("p5");
+        await slices.load(6);
+        expect(uploaded).toEqual([5, 6]);
+    });
+});
+
+describe("runProcessorsForSalesChannel (resume checks before connecting)", () => {
+    const NAME = "resume-store";
+    let root = "";
+    const originalCacheDir = process.env.CACHE_DIR;
+
+    beforeEach(() => {
+        root = fs.mkdtempSync(path.join(os.tmpdir(), "process-resume-"));
+        process.env.CACHE_DIR = root;
+    });
+
+    afterEach(() => {
+        fs.rmSync(root, { recursive: true, force: true });
+        if (originalCacheDir === undefined) delete process.env.CACHE_DIR;
+        else process.env.CACHE_DIR = originalCacheDir;
+    });
+
+    function save(scale?: HydratedBlueprint["scale"]): void {
+        createCacheFromEnv().saveHydratedBlueprint(
+            NAME,
+            createTestBlueprint({ products: [createTestProduct({ id: "p1" })], scale })
+        );
+    }
+
+    test("rejects a later slice on a blueprint that is not scaled", async () => {
+        save();
+
+        const lines = await runProcessorsForSalesChannel(NAME, ["images"], false, {
+            fromSlice: 2,
+        });
+
+        expect(lines.at(-1)).toStartWith(
+            "Error: Cannot resume at slice 2: the catalog has one slice"
+        );
+    });
+
+    test("rejects a slice after the last one", async () => {
+        save(scaleRecipe(10, 2));
+
+        const lines = await runProcessorsForSalesChannel(NAME, ["images"], false, {
+            fromSlice: 6,
+        });
+
+        expect(lines.at(-1)).toBe("Error: Cannot resume at slice 6: the catalog has 5 slices");
+    });
+
+    test("rejects a resume without a per-product processor", async () => {
+        save(scaleRecipe(10, 2));
+
+        const lines = await runProcessorsForSalesChannel(NAME, ["theme", "cms-home"], false, {
+            fromSlice: 2,
+        });
+
+        expect(lines.at(-1)).toStartWith(
+            "Error: Cannot resume at slice 2: none of the selected processors runs per slice"
+        );
     });
 });
 
@@ -266,6 +363,29 @@ describe("runGenerate (dry run, blueprint steps)", () => {
         expect(lines).toContain(
             `  To regenerate all products: bun run blueprint hydrate --name=${NAME} --rehydrate`
         );
+    });
+
+    test("rejects a resume slice on a blueprint that is not scaled", async () => {
+        saveBlueprints(["Alpha"]);
+
+        const lines = await run({ fromSlice: 2 });
+
+        expect(lines.at(-1)).toStartWith(
+            "Error: Cannot resume at slice 2: the catalog has one slice"
+        );
+        expect(lines.some((l) => l.includes("[DRY RUN]"))).toBe(false);
+    });
+
+    test("accepts a resume slice of a scaled catalog", async () => {
+        saveBlueprints(["Alpha", "Beta"]);
+        const cache = createCacheFromEnv();
+        const blueprint = cache.loadHydratedBlueprint(NAME);
+        if (!blueprint) throw new Error("hydrated blueprint missing");
+        cache.saveHydratedBlueprint(NAME, { ...blueprint, scale: scaleRecipe(10, 2) });
+
+        const lines = await run({ fromSlice: 5 });
+
+        expect(lines).toContain("  [DRY RUN] Would sync to http://shop.test");
     });
 
     test("does not warn when all products are hydrated or no blueprint exists", async () => {

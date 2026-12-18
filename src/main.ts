@@ -94,6 +94,14 @@ const stringFlag = (flags: CliFlags, key: string): string | undefined => {
     return typeof value === "string" ? value : undefined;
 };
 
+/** Number value of a flag; a flag without value or a non-number is NaN, so validation rejects it */
+const numberFlag = (flags: CliFlags, key: string): number | undefined => {
+    const value = flags[key];
+    if (value === undefined || value === false) return undefined;
+    if (typeof value !== "string" || value.trim() === "") return Number.NaN;
+    return Number(value);
+};
+
 function parseCliArgs(): CliArgs {
     const args = process.argv.slice(2);
 
@@ -123,6 +131,7 @@ function parseCliArgs(): CliArgs {
         dryRun: flags["dry-run"] === true,
         noTemplate: flags["no-template"] === true,
         skipReindex: flags["skip-reindex"] === true,
+        fromSlice: numberFlag(flags, "from-slice"),
         rehydrate: flags.rehydrate === true,
         type: stringFlag(flags, "type"),
         languages: stringFlag(flags, "languages"),
@@ -182,6 +191,8 @@ Options:
   --no-template         [generate only] Skip checking for pre-generated templates
   --skip-reindex        [generate, process] Leave the shop unindexed after the post-processors
                         (run bin/console dal:refresh:index yourself; for chained runs)
+  --from-slice=<n>      [generate, process] Resume a scaled catalog at slice n (1-based, like the
+                        log line "Slice 6/25"); earlier slices are not uploaded or processed again
   --e2e=<dir>           [template metadata] e2e-results/<timestamp> of a test-e2e-lanes.sh run
   -i, --interactive     Run interactive wizard
 

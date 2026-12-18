@@ -1363,6 +1363,12 @@ customers, ...). The shop is indexed once at the end. The homepage counts the wh
 (`catalogProductCount`), cleanup deletes the IDs of every slice (`catalogProductIds`).
 Translations of copies are not written (load tests run in English).
 
+**Resume:** a crashed run continues with `--from-slice=N` (1-based, the N of the log line
+"Slice N/25") on `generate` or `process`. Slices before N are neither uploaded nor processed,
+and the store-level processors are skipped (they ran with slice 1). `generate` still syncs the
+SalesChannel, categories and property groups (idempotent, seed-sized, and they map the IDs every
+slice needs), then uploads from slice N on. The shop is indexed once at the end.
+
 ### Blueprint Inspire Options
 
 Crawl a real store URL and save extracted data as `inspiration.json` to guide AI hydration.
@@ -1488,6 +1494,7 @@ bun run generate \
   --languages=LIST         # Translate before upload: "de-DE,fr-FR", "all" or "none"
                            # (default: TRANSLATION_LANGUAGES, else ask in a terminal)
   --skip-reindex           # Leave the shop unindexed after the post-processors
+  --from-slice=N           # Scaled catalog: resume at slice N (1-based, see Blueprint Scale)
 ```
 
 ### Translate Options
@@ -1511,6 +1518,7 @@ bun run process \
   --only=PROCESSORS        # Run specific processors (images,manufacturers,reviews,variants,customers)
   --dry-run                # Preview without making changes
   --skip-reindex           # Leave the shop unindexed (chained runs, large catalogs)
+  --from-slice=N           # Scaled catalog: per-product processors from slice N on (1-based)
 ```
 
 `--skip-reindex` (generate and process) skips the shop reindex at the end of `runProcessors()`.

@@ -140,6 +140,13 @@ processes the other slices one at a time (also with `skipProcessors`, which only
 `runProcessorsForSalesChannel` (`process`) builds the slices without uploading them, and only
 when a per-product processor is selected.
 
+**Resume (`fromSlice`, 1-based):** `runGenerate` checks it with `fromSliceError()`
+(`blueprint/scale.ts`) before the upload. The SalesChannel, categories and property groups are
+synced again (idempotent upserts of the seed-sized tree; they also map the blueprint IDs to the
+Shopware IDs every slice uses), then `planSliceUpload()` uploads slice `fromSlice` instead of
+slice 1 and passes `start` to `runProcessorsInSlices`. `process` also needs a per-product
+processor in the selection to resume, otherwise it returns an error line.
+
 ## generate-service.ts
 
 Shared logic for the `generate` (full pipeline) and `process` (post-processors only) commands.
@@ -156,6 +163,8 @@ const lines = await runProcessorsForSalesChannel("music", ["images", "reviews"],
 const lines = await runProcessorsForSalesChannel("music", ["reviews"], false, {
     skipReindex: true,
 });
+// Scaled catalog: per-product processors from slice 6 on (slices 1-5 are skipped)
+const lines = await runProcessorsForSalesChannel("loadtest", [], false, { fromSlice: 6 });
 ```
 
 `GenerateOptions`:
@@ -172,6 +181,7 @@ const lines = await runProcessorsForSalesChannel("music", ["reviews"], false, {
 | `inspirationUrl` | `string`                  | -                 | Crawl this store before the blueprint (server)                |
 | `skipProcessors` | `boolean`                 | `false`           | Upload only, no post-processors (server)                      |
 | `skipReindex`    | `boolean`                 | `false`           | No shop reindex after the post-processors                     |
+| `fromSlice`      | `number`                  | `1`               | Scaled catalog: resume at this slice (1-based)                |
 | `hooks`          | `GenerateHooks`           | -                 | `onLine` / `onProgress` for live output (server process logs) |
 
 Before translation and upload, `runGenerate` applies the colour system and the price display

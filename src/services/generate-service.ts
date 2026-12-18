@@ -28,6 +28,7 @@ import {
     catalogProductCount,
     catalogSlice,
     catalogSliceCount,
+    fromSliceError,
     formatPriceDisplay,
     hasVariantOverrides,
     mergeSynonymPropertyGroups,
@@ -82,6 +83,12 @@ export interface GenerateOptions {
     skipProcessors?: boolean;
     /** Leave the shop unindexed after the post-processors (index it yourself afterwards) */
     skipReindex?: boolean;
+    /**
+     * Resume a scaled catalog at this slice (1-based, like the log line "Slice 6/25"). The
+     * slices before it are neither uploaded nor processed, and slice 0's store-level
+     * processors are skipped (they ran already). Default 1.
+     */
+    fromSlice?: number;
     /** Shopware to upload to (default: SW_ENV_URL integration) */
     connection?: ShopwareConnection;
     /** Live progress for callers that report while the run is going (HTTP server) */
@@ -195,6 +202,8 @@ export async function runGenerate(
 
     const loaded = await loadValidatedBlueprint(salesChannelName, connection, out);
     if (typeof loaded === "string") return out.end(loaded);
+    const sliceError = fromSliceError(loaded, options.fromSlice);
+    if (sliceError) return out.end(sliceError);
 
     const translation = await runTranslationStep(
         salesChannelName,
@@ -304,7 +313,15 @@ async function syncToShopware(
     out.push(`  Shopware: ${shopware.describe()}`);
 
     const upload = await uploadCatalog(
-        { salesChannelName, blueprint, cache, dataHydrator, shopware, locales: input.locales },
+        {
+            salesChannelName,
+            blueprint,
+            cache,
+            dataHydrator,
+            shopware,
+            locales: input.locales,
+            startSlice: (options.fromSlice ?? 1) - 1,
+        },
         out,
         progress
     );
@@ -350,6 +367,8 @@ interface UploadInput {
     shopware: ShopwareCapabilities;
     /** Locales with a translation, created as SalesChannel domains */
     locales: string[];
+    /** First slice to upload (0-based); a resumed run (`fromSlice`) skips the ones before */
+    startSlice: number;
 }
 
 interface UploadResult {
@@ -357,11 +376,33 @@ interface UploadResult {
     categories: number;
     /** Summed over the slices uploaded so far */
     productSync: ProductSyncResult;
-    /** Upload slices: slice 0 is uploaded, `load` uploads the others (scaled catalogs) */
+    /** Upload slices: the first one is uploaded, `load` uploads the others (scaled catalogs) */
     slices: CatalogSlices;
 }
 
-/** Step 3: SalesChannel, categories, property groups and products */
+/**
+ * Upload slices from `start` on. The first one is uploaded right away (the upload step);
+ * `load` returns it and uploads every later slice when the processors reach it. Slices
+ * before `start` (a resumed run) are never uploaded.
+ */
+export async function planSliceUpload(
+    count: number,
+    start: number,
+    uploadSlice: (index: number) => Promise<HydratedBlueprint>
+): Promise<CatalogSlices> {
+    const first = await uploadSlice(start);
+    return {
+        count,
+        start,
+        load: async (index) => (index === start ? first : uploadSlice(index)),
+    };
+}
+
+/**
+ * Step 3: SalesChannel, categories, property groups and products. A resumed run does the
+ * store setup again (idempotent upserts of the seed-sized tree and groups; they also map the
+ * blueprint IDs to the Shopware IDs every slice needs), but not the products of earlier slices.
+ */
 async function uploadCatalog(
     input: UploadInput,
     out: RunOutput,
@@ -416,13 +457,12 @@ async function uploadCatalog(
         out.push(formatSliceSync(result, slice, blueprint, index));
         return slice;
     };
-    const first = await uploadSlice(0);
+    const slices = await planSliceUpload(
+        catalogSliceCount(blueprint),
+        input.startSlice,
+        uploadSlice
+    );
     progress("upload", 4, 4);
-
-    const slices: CatalogSlices = {
-        count: catalogSliceCount(blueprint),
-        load: async (index) => (index === 0 ? first : uploadSlice(index)),
-    };
     return { salesChannel, categories: categoryIdMap.size, productSync, slices };
 }
 
@@ -791,29 +831,60 @@ async function runHydration(
     return undefined;
 }
 
+/** Whether one of the processors runs once per slice of a scaled catalog */
+function hasPerProductProcessor(selected: string[]): boolean {
+    return selected.some((name) => registry.get(name)?.perProduct === true);
+}
+
+/**
+ * "Error: ..." line when `process` cannot resume at `fromSlice`: an invalid slice, or no
+ * selected processor runs per slice (the store-level ones ran with slice 1)
+ */
+function processResumeError(
+    blueprint: HydratedBlueprint,
+    selected: string[],
+    fromSlice: number | undefined
+): string | undefined {
+    const sliceError = fromSliceError(blueprint, fromSlice);
+    if (sliceError || fromSlice === undefined || fromSlice === 1) return sliceError;
+    if (hasPerProductProcessor(selected)) return undefined;
+    return (
+        `Error: Cannot resume at slice ${fromSlice}: none of the selected processors runs ` +
+        `per slice (only slice 1 runs the others)`
+    );
+}
+
 /**
  * Run the processors of `process`. A scaled catalog runs its per-product processors on every
- * slice (built in memory, nothing is uploaded); other selections need slice 0 only.
+ * slice from `start` on (built in memory, nothing is uploaded); other selections need slice 0 only.
  */
 async function runSelectedProcessors(
     context: PostProcessorContext,
     selected: string[],
-    blueprint: HydratedBlueprint
+    blueprint: HydratedBlueprint,
+    start: number
 ): Promise<PostProcessorResult[]> {
     const count = catalogSliceCount(blueprint);
-    const perSlice = selected.some((name) => registry.get(name)?.perProduct === true);
-    if (count === 1 || !perSlice) return runProcessors(context, selected);
+    if (count === 1 || !hasPerProductProcessor(selected)) return runProcessors(context, selected);
     return runProcessorsInSlices(context, selected, {
         count,
+        start,
         load: async (index) => catalogSlice(blueprint, index),
     });
+}
+
+export interface ProcessRunOptions {
+    /** No shop reindex at the end (the caller indexes later) */
+    skipReindex?: boolean;
+    /** Resume a scaled catalog at this slice (1-based); earlier slices are not processed */
+    fromSlice?: number;
 }
 
 export async function runProcessorsForSalesChannel(
     salesChannelName: string,
     processors: string[],
     dryRun: boolean,
-    { skipReindex = false }: { skipReindex?: boolean } = {}
+    { skipReindex = false, fromSlice }: ProcessRunOptions = {}
 ): Promise<string[]> {
     const results: string[] = [`=== Post-Processors ===`, `Name: ${salesChannelName}`, ``];
 
@@ -826,6 +897,9 @@ export async function runProcessorsForSalesChannel(
                 `Run: generate --name=${salesChannelName}`,
         ];
     }
+    const selectedProcessors = processors.length > 0 ? processors : registry.getNames();
+    const resumeError = processResumeError(blueprint, selectedProcessors, fromSlice);
+    if (resumeError) return [...results, resumeError];
 
     const connection = shopwareConnectionFromEnv();
     if (!connection) {
@@ -848,9 +922,6 @@ export async function runProcessorsForSalesChannel(
         ];
     }
 
-    const availableProcessors = registry.getNames();
-    const selectedProcessors = processors.length > 0 ? processors : availableProcessors;
-
     const deps = createProcessorDepsForConnection(connection, dataHydrator);
 
     results.push(`Running processors: ${selectedProcessors.join(", ")}`);
@@ -868,19 +939,24 @@ export async function runProcessorsForSalesChannel(
         shopware: await detectShopwareCapabilities(deps.apiHelpers),
         options: { ...DEFAULT_PROCESSOR_OPTIONS, dryRun, skipReindex },
     };
-    const processorResults = await runSelectedProcessors(context, selectedProcessors, blueprint);
+    const processorResults = await runSelectedProcessors(
+        context,
+        selectedProcessors,
+        blueprint,
+        (fromSlice ?? 1) - 1
+    );
+    return [...results, ...formatProcessSummary(processorResults)];
+}
 
+/** Closing lines of `process`, with an "Error:" line when a processor reported errors */
+function formatProcessSummary(processorResults: PostProcessorResult[]): string[] {
     const totalProcessed = processorResults.reduce((sum, r) => sum + r.processed, 0);
     const totalErrors = processorResults.reduce((sum, r) => sum + r.errors.length, 0);
-
-    results.push(
+    const errorLine = formatProcessorErrorLine(processorResults);
+    return [
         `=== Post-Processing Complete ===`,
         `Processed: ${totalProcessed}`,
-        `Errors: ${totalErrors}`
-    );
-    const errorLine = formatProcessorErrorLine(processorResults);
-    if (errorLine) {
-        results.push(errorLine);
-    }
-    return results;
+        `Errors: ${totalErrors}`,
+        ...(errorLine ? [errorLine] : []),
+    ];
 }

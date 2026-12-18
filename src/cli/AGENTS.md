@@ -47,6 +47,7 @@ bun run generate --name=music --description="Musical instruments and accessories
 | `--dry-run`      | flag   | `false`            | Preview actions without making changes                                             |
 | `--no-template`  | flag   | `false`            | Skip checking for pre-generated templates                                          |
 | `--skip-reindex` | flag   | `false`            | Leave the shop unindexed after the post-processors (run `dal:refresh:index` later) |
+| `--from-slice`   | number | `1`                | Scaled catalog: resume at this slice (1-based, "Slice 6/25" in the log)            |
 
 ### Process
 
@@ -62,6 +63,7 @@ bun run process --name=music --only=images,manufacturers,customers
 | `--only`         | string | _(all)_      | Processors to run (comma-separated)                                          |
 | `--dry-run`      | flag   | `false`      | Preview actions without making changes                                       |
 | `--skip-reindex` | flag   | `false`      | Leave the shop unindexed after the processors (chained runs, large catalogs) |
+| `--from-slice`   | number | `1`          | Scaled catalog: run the per-product processors from this slice on (1-based)  |
 
 ### Blueprint Create
 
@@ -219,6 +221,10 @@ bun run generate --name=loadtest
   not copied.
 - Implementation: `scaleCatalog()` in `src/blueprint/scale.ts`, `scaleBlueprint()` in
   `src/services/scale-service.ts`.
+- A crashed upload continues with `generate --name=loadtest --from-slice=6` (the 6 of the log
+  line "Slice 6/25"). Slices 1-5 are not uploaded or processed again, and neither are the
+  store-level processors. A value above the slice count, or above 1 for a catalog that is not
+  scaled, fails before anything is uploaded.
 
 ### Blueprint Inspire
 

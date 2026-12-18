@@ -234,6 +234,28 @@ export function catalogSliceCount(blueprint: Blueprint): number {
 }
 
 /**
+ * "Error: ..." line when a run cannot resume at slice `fromSlice` (1-based, like the log line
+ * "Slice 6/25"), undefined when it can. Undefined and 1 are always valid (start at the beginning).
+ */
+export function fromSliceError(
+    blueprint: Blueprint,
+    fromSlice: number | undefined
+): string | undefined {
+    if (fromSlice === undefined || fromSlice === 1) return undefined;
+    if (!Number.isInteger(fromSlice) || fromSlice < 1) {
+        return `Error: fromSlice must be a whole number of 1 or more (got: ${fromSlice})`;
+    }
+    const count = catalogSliceCount(blueprint);
+    if (count === 1) {
+        return `Error: Cannot resume at slice ${fromSlice}: the catalog has one slice (only catalogs from blueprint scale have more)`;
+    }
+    if (fromSlice > count) {
+        return `Error: Cannot resume at slice ${fromSlice}: the catalog has ${count} slices`;
+    }
+    return undefined;
+}
+
+/**
  * The blueprint with the products of slice `index` (built in memory from copy 0). A normal
  * blueprint has one slice: itself.
  */

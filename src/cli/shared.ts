@@ -51,6 +51,8 @@ export interface CliArgs {
     dryRun?: boolean;
     noTemplate?: boolean;
     skipReindex?: boolean;
+    /** --from-slice: resume a scaled catalog at this slice, 1-based (generate, process) */
+    fromSlice?: number;
     rehydrate?: boolean;
     type?: string;
     /** --languages: "all", "none" or comma-separated locales */

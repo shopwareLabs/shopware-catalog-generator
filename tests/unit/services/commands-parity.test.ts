@@ -268,9 +268,27 @@ const CASES: ParityCase[] = [
         cli: ["--name=garden", "--only=reviews", "--skip-reindex"],
         mcp: { name: "garden", processors: ["reviews"], skipReindex: true },
     },
+    {
+        command: "process",
+        label: "resume at a slice",
+        cli: ["--name=garden", "--only=images,reviews", "--from-slice=6"],
+        mcp: { name: "garden", processors: ["images", "reviews"], fromSlice: 6 },
+    },
 ];
 
 const INVALID_CASES: ParityCase[] = [
+    {
+        command: "process",
+        label: "from slice 0",
+        cli: ["--name=garden", "--from-slice=0"],
+        mcp: { name: "garden", fromSlice: 0 },
+    },
+    {
+        command: "process",
+        label: "from slice without a value",
+        cli: ["--name=garden", "--from-slice"],
+        mcp: { name: "garden", fromSlice: Number.NaN },
+    },
     {
         command: "blueprint create",
         label: "products not positive",

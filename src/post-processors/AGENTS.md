@@ -94,7 +94,10 @@ every selected processor, later slices only those with `perProduct: true` (image
 manufacturers, variants, variant-images, reviews, cross-selling). Results are summed per
 processor and the shop is indexed once at the end. Per-product processors must only use
 `context.blueprint.products` and must not depend on a `metadata/{id}.json` file: copies are
-built in memory and have none. `productMetadata(context, product)` (`processor-utils.ts`)
+built in memory and have none. `slices.start` (0-based) resumes a run: the slices before it are
+never loaded, slice 0 and its store-level processors are skipped, and a line like "Resuming at
+slice 6/25 (slices 1-5 skipped)" is logged. Every slice gets the whole selection as
+`activeProcessors`, also when it runs only the per-product ones. `productMetadata(context, product)` (`processor-utils.ts`)
 reads the file and falls back to the blueprint metadata.
 
 ## Available Processors

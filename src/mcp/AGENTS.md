@@ -54,7 +54,8 @@ mcp/
 The `generate` tool uses `generateRequestParams` from `src/services/generate-request.ts`, see
 [Surface parity](../services/AGENTS.md#surface-parity-cli-mcp-server). The ranges come from `VARIANT_SETTING_LIMITS`,
 so they match the CLI flags (`--variant-colors`, `--variant-options`, `--max-variants`,
-`--variant-share`). `blueprint_hydrate` / `blueprint_estimate` also accept `only: "variants"`, `only: "variant-images"`, `only: "prices"`, `only: "packaging"`, `only: "names"` and `only: "manufacturers"`
+`--variant-share`). `generate` and `process` take `fromSlice` (1-based) to resume a scaled
+catalog at a slice, like `--from-slice`. `blueprint_hydrate` / `blueprint_estimate` also accept `only: "variants"`, `only: "variant-images"`, `only: "prices"`, `only: "packaging"`, `only: "names"` and `only: "manufacturers"`
 (both use `HYDRATE_ONLY_MODES` from the blueprint service).
 
 ## Architecture: Shared Services Layer

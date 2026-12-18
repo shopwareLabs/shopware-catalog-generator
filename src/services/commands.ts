@@ -440,11 +440,21 @@ export const PROCESS = defineCommand({
                 "Do not index the shop afterwards. The storefront is incomplete until " +
                     "bin/console dal:refresh:index runs (for chained runs and large catalogs)"
             ),
+        fromSlice: z
+            .number()
+            .int()
+            .positive()
+            .default(1)
+            .describe(
+                'Resume a scaled catalog (blueprint_scale) at this slice, 1-based like the log line "Slice 6/25". ' +
+                    "Earlier slices and the store-level processors are skipped"
+            ),
     },
     run: (args, { services }) =>
         withValidName(args.name, (name) =>
             services.runProcessors(name, args.processors ?? [], args.dryRun, {
                 skipReindex: args.skipReindex,
+                fromSlice: args.fromSlice,
             })
         ),
 });

@@ -196,6 +196,12 @@ const CASES: SurfaceCase[] = [
         },
     },
     {
+        label: "resume at a slice",
+        cli: ["--name=garden", "--from-slice=6"],
+        mcp: { name: "garden", fromSlice: 6 },
+        server: { name: "garden", fromSlice: 6 },
+    },
+    {
         label: "languages none",
         cli: ["--name=garden", "--languages=none"],
         mcp: { name: "garden", languages: "none" },
@@ -235,6 +241,14 @@ describe("generate parity: CLI, MCP and server", () => {
             expect(shared(server.calls[0])).toEqual(shared(cli[0]));
         });
     }
+
+    test("passes fromSlice on and defaults it to 1", async () => {
+        const resumed = await viaCli(["--name=garden", "--from-slice=6"]);
+        const defaults = await viaCli(["--name=garden"]);
+
+        expect(resumed[0]?.options.fromSlice).toBe(6);
+        expect(defaults[0]?.options.fromSlice).toBe(1);
+    });
 
     test("TRANSLATION_LANGUAGES is the default on every surface", async () => {
         process.env.TRANSLATION_LANGUAGES = "de-DE";

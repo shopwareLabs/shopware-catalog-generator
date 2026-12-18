@@ -379,14 +379,16 @@ function importsData(context: PostProcessorContext, selected: string[]): boolean
  */
 async function runProcessorBatches(
     context: PostProcessorContext,
-    selected: string[]
+    selected: string[],
+    active: string[] = selected
 ): Promise<PostProcessorResult[]> {
     assertProcessorsExist(selected);
 
-    // Populate activeProcessors so processors can conditionally render optional sections
+    // Populate activeProcessors so processors can conditionally render optional sections.
+    // A later slice runs fewer processors, but the run still has all of them (`active`).
     const contextWithActive: PostProcessorContext = {
         ...context,
-        options: { ...context.options, activeProcessors: selected },
+        options: { ...context.options, activeProcessors: active },
     };
 
     const batches = groupParallelizable(registry.getAll(), selected);
@@ -424,6 +426,11 @@ async function finishImport(context: PostProcessorContext): Promise<PostProcesso
 /** Slices of a catalog for `runProcessorsInSlices` */
 export interface CatalogSlices {
     count: number;
+    /**
+     * Index of the first slice to run (0-based, default 0). A resumed run (`--from-slice`)
+     * starts later: the slices before it are never loaded or processed.
+     */
+    start?: number;
     /** Blueprint with the products of slice `index` (generate uploads them here first) */
     load: (index: number) => Promise<HydratedBlueprint>;
 }
@@ -432,6 +439,7 @@ export interface CatalogSlices {
  * Run the processors over a catalog slice by slice (`blueprint scale`, 1M products do not
  * fit in memory at once). Slice 0 runs every selected processor; later slices only the
  * per-product ones (`perProduct`), the store-level ones (CMS, theme, customers, ...) are done.
+ * A resumed run (`slices.start` > 0) skips slice 0 and with it the store-level processors.
  * The shop is indexed once at the end. Results are summed per processor.
  */
 export async function runProcessorsInSlices(
@@ -440,24 +448,43 @@ export async function runProcessorsInSlices(
     slices: CatalogSlices
 ): Promise<PostProcessorResult[]> {
     assertProcessorsExist(selected);
-    const perProduct = selected.filter((name) => registry.get(name)?.perProduct === true);
+    const start = slices.start ?? 0;
+    logResume(start, slices.count);
     const results: PostProcessorResult[] = [];
-    for (let index = 0; index < slices.count; index++) {
-        const blueprint = await slices.load(index);
-        const names = index === 0 ? selected : perProduct;
-        logger.info(
-            `Slice ${index + 1}/${slices.count}: ${blueprint.products.length} products, ` +
-                `${names.length} processor(s)`,
-            { cli: true }
-        );
-        if (names.length === 0) continue;
-        results.push(...(await runProcessorBatches({ ...context, blueprint }, names)));
+    for (let index = start; index < slices.count; index++) {
+        results.push(...(await runSlice(context, selected, slices, index)));
     }
     if (!importsData(context, selected)) {
         await clearShopHttpCache(context);
         return sumResultsByProcessor(results);
     }
     return [...sumResultsByProcessor(results), ...(await finishImport(context))];
+}
+
+/** "Resuming at slice 6/25 (slices 1-5 skipped)" for a resumed run */
+function logResume(start: number, count: number): void {
+    if (start === 0) return;
+    const skipped = start === 1 ? "slice 1" : `slices 1-${start}`;
+    logger.info(`Resuming at slice ${start + 1}/${count} (${skipped} skipped)`, { cli: true });
+}
+
+/** Load slice `index` and run its processors: all on slice 0, the per-product ones later */
+async function runSlice(
+    context: PostProcessorContext,
+    selected: string[],
+    slices: CatalogSlices,
+    index: number
+): Promise<PostProcessorResult[]> {
+    const blueprint = await slices.load(index);
+    const names =
+        index === 0 ? selected : selected.filter((name) => registry.get(name)?.perProduct === true);
+    logger.info(
+        `Slice ${index + 1}/${slices.count}: ${blueprint.products.length} products, ` +
+            `${names.length} processor(s)`,
+        { cli: true }
+    );
+    if (names.length === 0) return [];
+    return runProcessorBatches({ ...context, blueprint }, names, selected);
 }
 
 /** One result per processor, with the counts, errors and durations of all slices summed */

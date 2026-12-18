@@ -16,6 +16,7 @@ describe("buildGenerateRequest", () => {
                     dryRun: false,
                     noTemplate: false,
                     skipReindex: false,
+                    fromSlice: 1,
                     languages: undefined,
                     variants: {},
                 },
@@ -37,6 +38,21 @@ describe("buildGenerateRequest", () => {
             error: "Error: products must be a positive whole number (got: 0)",
         });
         expect("error" in buildGenerateRequest({ name: "garden", products: 1.5 }, {})).toBe(true);
+    });
+
+    test("rejects fromSlice that is not a whole number of 1 or more", () => {
+        expect(buildGenerateRequest({ name: "garden", fromSlice: 0 }, {})).toEqual({
+            error: "Error: fromSlice must be a whole number of 1 or more (got: 0)",
+        });
+        expect("error" in buildGenerateRequest({ name: "garden", fromSlice: 2.5 }, {})).toBe(true);
+        expect("error" in buildGenerateRequest({ name: "garden", fromSlice: Number.NaN }, {})).toBe(
+            true
+        );
+    });
+
+    test("passes a valid fromSlice on", () => {
+        const result = buildGenerateRequest({ name: "garden", fromSlice: 6 }, {});
+        expect("request" in result && result.request.options.fromSlice).toBe(6);
     });
 
     test("an empty description falls back to the service default", () => {

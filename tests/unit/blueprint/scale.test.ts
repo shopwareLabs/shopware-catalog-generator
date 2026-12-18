@@ -9,6 +9,7 @@ import {
     catalogSliceCount,
     COPY_REVIEW_SHARE,
     copyReviewCount,
+    fromSliceError,
     scaleCatalog,
     type ScaleCatalogOptions,
     type ScaledCatalog,
@@ -367,5 +368,49 @@ describe("scale recipe and slices", () => {
         expect(() => scaleCatalog(createSeed(), { name: "x", products: 5, sliceSize: 0 })).toThrow(
             "Slice size"
         );
+    });
+});
+
+describe("fromSliceError", () => {
+    const scaled = (): HydratedBlueprint =>
+        scaleCatalog(createSeed(), { name: "loadtest", products: 10, sliceSize: 2, now: NOW })
+            .blueprint;
+
+    test("accepts no value and slice 1 on every blueprint", () => {
+        expect(fromSliceError(createSeed(), undefined)).toBeUndefined();
+        expect(fromSliceError(createSeed(), 1)).toBeUndefined();
+        expect(fromSliceError(scaled(), 1)).toBeUndefined();
+    });
+
+    test("accepts every slice of a scaled catalog", () => {
+        const blueprint = scaled();
+        const count = catalogSliceCount(blueprint);
+
+        expect(count).toBeGreaterThan(2);
+        expect(fromSliceError(blueprint, 2)).toBeUndefined();
+        expect(fromSliceError(blueprint, count)).toBeUndefined();
+    });
+
+    test("rejects a slice after the last one", () => {
+        const blueprint = scaled();
+        const count = catalogSliceCount(blueprint);
+
+        expect(fromSliceError(blueprint, count + 1)).toBe(
+            `Error: Cannot resume at slice ${count + 1}: the catalog has ${count} slices`
+        );
+    });
+
+    test("rejects a later slice on a blueprint that is not scaled", () => {
+        expect(fromSliceError(createSeed(), 2)).toStartWith(
+            "Error: Cannot resume at slice 2: the catalog has one slice"
+        );
+    });
+
+    test("rejects values that are not a whole number of 1 or more", () => {
+        for (const value of [0, -1, 2.5, Number.NaN]) {
+            expect(fromSliceError(scaled(), value)).toBe(
+                `Error: fromSlice must be a whole number of 1 or more (got: ${value})`
+            );
+        }
     });
 });

@@ -84,5 +84,6 @@ export {
     catalogProductIds,
     catalogSlice,
     catalogSliceCount,
+    fromSliceError,
     scaleCatalog,
 } from "./scale.js";
