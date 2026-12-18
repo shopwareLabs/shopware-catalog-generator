@@ -756,30 +756,23 @@ export async function searchAllByFilter<T extends object>(
         }
     }
 
+    // No total count: an exact count re-runs the whole filtered query on every page
+    // (4-10 s per page at 100k products on 6.6). A short page marks the end.
     const results: T[] = [];
-    let page = 1;
-    let fetched = 0;
-    let total = Number.POSITIVE_INFINITY;
-
-    while (fetched < total) {
+    for (let page = 1; ; page++) {
         const response = await apiPost(context, `search/${entity}`, {
             filter,
             includes,
             associations,
             limit: pageSize,
             page,
-            "total-count-mode": 1,
         });
         if (!response.ok) break;
 
         const data = (await response.json()) as PagedSearchResponse<T>;
         const pageItems = data.data ?? [];
         results.push(...pageItems);
-        fetched += pageItems.length;
-        total = data.total ?? fetched;
-
         if (pageItems.length < pageSize) break;
-        page++;
     }
 
     return results;
