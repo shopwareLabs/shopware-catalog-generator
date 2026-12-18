@@ -584,10 +584,18 @@ describe("CrossSellingProcessor (characterization)", () => {
                 name: `cross-sell-x${i}`,
             }));
             mockApi.mockSearchResponse("product-stream", page);
-            mockApi.mockPostResponse("search/product-stream", {
-                data: [...page, { id: "stream-a", name: "cross-sell-cat-a" }],
-                total: 501,
-            });
+            const allStreams = [...page, { id: "stream-a", name: "cross-sell-cat-a" }];
+            const originalPost = mockApi.post.bind(mockApi);
+            mockApi.post = (async (endpoint: string, body?: unknown) => {
+                if (endpoint !== "search/product-stream") return originalPost(endpoint, body);
+                // Like Shopware: one page per request, an empty page after the last row
+                const { page: pageNumber = 1, limit = 250 } = (body ?? {}) as {
+                    page?: number;
+                    limit?: number;
+                };
+                const data = allStreams.slice((pageNumber - 1) * limit, pageNumber * limit);
+                return { data, total: data.length };
+            }) as typeof originalPost;
             const { context } = createTestContext({
                 blueprint: blueprintWith(["cat-a", "cat-a"]),
                 mockApi,
