@@ -491,7 +491,28 @@ Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices
       (SalesChannel, categories, property groups) still runs because it maps the IDs.
     - `test-e2e.sh`: `E2E_GENERATE_ARGS` (e.g. `--from-slice=6`) and `--skip-processors`
       (phase 4 would run every processor over all 25 slices again).
-- Repair run 2026-12-19 from slice 6: see below.
+- **Repair run 2026-12-19** (`E2E_GENERATE_ARGS=--from-slice=6 ... --skip-processors`):
+    - Upload of slices 6-25 (190k products): 13:11-14:12, ~3 min per slice, 0 rejected
+      batches, no 401 retry needed, "Post-processors: 222156 processed, 0 errors", 951 MB max RSS.
+      Per slice: images ~17 s, variants ~9.5 s, manufacturers ~8 s, cross-selling ~6.5 s,
+      reviews ~3.4 s.
+    - **Reindex in the lane: 13,958 s (3 h 53 min)** for 744,751 product rows (250,092 parents).
+      Two problems made it that slow:
+        - The workers had `--time-limit=7200` and stopped at 2 h with 15 messages left; the
+          queue count never reached 0 and the script waited (stalled ~35 min). Fixed: workers
+          restart every 15 min until the queue is empty, then `messenger:stop-workers`.
+        - 8 parallel `product.indexer` chains walked the same offsets (`IterateEntityIndexerMessage`
+          at the same `auto_increment` offset), so every batch was indexed up to 8 times. After
+          deleting the duplicate undelivered messages (one chain left) the offset moved ~25k
+          per minute, and the last ~330k rows took ~15 min. Cause of the duplicate chains not
+          investigated yet (also seen at 10k).
+    - `test-e2e.sh` was edited while the run executed it; bash read the shifted file and failed
+      with a syntax error before verify ("e2e exit 0" despite that). Verify ran separately.
+    - **Storefront at 250k (MySQL, no OpenSearch): not usable.** The homepage (home listing over
+      the root category, all 250k products) and the DE homepage end with a 502 after 120 s
+      (proxy timeout); search "pro" took 77 s ("11115 products found"). The listing filter
+      aggregations run over all products in MySQL (`shipping-free-filter` alone >11 s, plus
+      manufacturer, price, rating and property filters). Next: the same catalog with OpenSearch.
     - Processors get the slice without the rejected products (`withoutRejectedProducts`).
     - `deleteEntities` deletes in syncs of 1,000 rows. The images and cross-selling cleanups
       sent every ID in one delete (514k `product_media` rows), the likely cause of the 500s;
