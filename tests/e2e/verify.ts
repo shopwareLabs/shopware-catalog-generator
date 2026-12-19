@@ -16,7 +16,6 @@
 import { writeFileSync } from "node:fs";
 
 import type { AdminApiClient, Schemas } from "../../src/shopware/admin-client.js";
-import type { SearchResult } from "../../src/shopware/api-types.js";
 import type { StorefrontDomainCheck } from "../../src/shopware/index.js";
 import type { FeatureCheckContext, FeatureCheckResult } from "./checks/index.js";
 
@@ -32,54 +31,7 @@ import {
 } from "../../src/shopware/index.js";
 import { countCategories, isPlaceholder } from "../../src/utils/index.js";
 import { FEATURE_CHECKS, formatFeatureCheck, runFeatureChecks } from "./checks/index.js";
-import { visibleIn } from "./checks/types.js";
-
-/**
- * Typed search helper for E2E tests.
- * Uses the frontends pattern: destructure { data } from invoke(), then narrow with SearchResult.
- */
-async function search<T>(
-    client: AdminApiClient,
-    operation: string,
-    body: Record<string, unknown>
-): Promise<{ data: T[]; total: number }> {
-    const { data } = await client.invoke(operation as never, { body } as never);
-    const response = data as SearchResult<T>;
-    return {
-        data: response.data ?? [],
-        total: response.total ?? 0,
-    };
-}
-
-const PAGE_SIZE = 500;
-
-/**
- * Runs `onPage` for every page of a search and returns the number of rows. One page is
- * not enough for load-test catalogs, and rows are not kept, so 100k+ products fit in memory.
- * Sorted by ID, so pages do not overlap.
- */
-async function forEachPage<T>(
-    client: AdminApiClient,
-    operation: string,
-    body: Record<string, unknown>,
-    onPage: (rows: T[]) => void
-): Promise<number> {
-    let page = 0;
-    let count = 0;
-    let rows: T[];
-    do {
-        page++;
-        ({ data: rows } = await search<T>(client, operation, {
-            sort: [{ field: "id", order: "ASC" }],
-            ...body,
-            limit: PAGE_SIZE,
-            page,
-        }));
-        onPage(rows);
-        count += rows.length;
-    } while (rows.length === PAGE_SIZE);
-    return count;
-}
+import { forEachPage, forEachVisibleProductPage, search } from "./paging.js";
 
 interface ProductFieldCounts {
     withListPrice: number;
@@ -264,10 +216,10 @@ async function verifyGeneration(
     // Verify products
     console.log(`Verifying products...`);
     try {
-        result.products.count = await forEachPage<Schemas["Product"]>(
+        result.products.count = await forEachVisibleProductPage<Schemas["Product"]>(
             client,
-            "searchProduct post /search/product",
-            { filter: [visibleIn(salesChannel.id)] },
+            salesChannel.id,
+            {},
             (rows) => {
                 const names = rows.map((prod) => prod.name ?? "");
                 result.products.placeholders.push(...names.filter(isPlaceholder));
@@ -314,10 +266,10 @@ async function verifyGeneration(
         }
 
         const counts = result.productFields;
-        const fieldsTotal = await forEachPage<ProductFieldsRow>(
+        const fieldsTotal = await forEachVisibleProductPage<ProductFieldsRow>(
             client,
-            "searchProduct post /search/product",
-            { filter: [visibleIn(salesChannel.id)], associations: { prices: {} } },
+            salesChannel.id,
+            { associations: { prices: {} } },
             (rows) => {
                 for (const p of rows) {
                     const priceEntry = p.price?.[0];
@@ -467,10 +419,10 @@ async function verifyGeneration(
 
         // Check products with properties
         let productsWithProps = 0;
-        await forEachPage<Schemas["Product"]>(
+        await forEachVisibleProductPage<Schemas["Product"]>(
             client,
-            "searchProduct post /search/product",
-            { filter: [visibleIn(salesChannel.id)], associations: { properties: {} } },
+            salesChannel.id,
+            { associations: { properties: {} } },
             (rows) => {
                 productsWithProps += rows.filter(
                     (p) => p.properties && p.properties.length > 0
@@ -489,10 +441,10 @@ async function verifyGeneration(
     console.log(`Verifying images...`);
     try {
         let productsWithImages = 0;
-        const totalProducts = await forEachPage<Schemas["Product"]>(
+        const totalProducts = await forEachVisibleProductPage<Schemas["Product"]>(
             client,
-            "searchProduct post /search/product",
-            { filter: [visibleIn(salesChannel.id)], associations: { media: {} } },
+            salesChannel.id,
+            { associations: { media: {} } },
             (rows) => {
                 productsWithImages += rows.filter(
                     (p) => (p.media && p.media.length > 0) || p.coverId
