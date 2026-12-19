@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
-import { forEachPage, forEachVisibleProductPage, PAGE_SIZE } from "../../e2e/paging.js";
+import type { AdminApiClient } from "../../../src/shopware/admin-client.js";
+
+import { forEachPage, forEachVisibleProductPage, PAGE_SIZE, search } from "../../e2e/paging.js";
 import { createMockAdminClientWithInvoke } from "../../mocks/index.js";
 
 type Body = Record<string, unknown>;
@@ -87,5 +89,37 @@ describe("forEachVisibleProductPage", () => {
 
         expect(count).toBe(0);
         expect(operations.filter((o) => o.endsWith("/search/product"))).toHaveLength(0);
+    });
+});
+
+describe("search", () => {
+    function clientWithSession(expirationTime: number): {
+        client: AdminApiClient;
+        sessions: Array<{ expirationTime: number }>;
+    } {
+        const sessions: Array<{ expirationTime: number }> = [];
+        const client = createMockAdminClientWithInvoke(async () => ({ data: { data: [] } }));
+        client.getSessionData = () => ({ accessToken: "token", refreshToken: "", expirationTime });
+        client.setSessionData = (data) => {
+            sessions.push({ expirationTime: data.expirationTime });
+            return data;
+        };
+        return { client, sessions };
+    }
+
+    test("expires a token that runs out within a minute, so invoke() renews it", async () => {
+        const { client, sessions } = clientWithSession(Date.now() + 30_000);
+
+        await search(client, "searchX", {});
+
+        expect(sessions).toEqual([{ expirationTime: 0 }]);
+    });
+
+    test("keeps a token that is valid for longer", async () => {
+        const { client, sessions } = clientWithSession(Date.now() + 5 * 60_000);
+
+        await search(client, "searchX", {});
+
+        expect(sessions).toEqual([]);
     });
 });

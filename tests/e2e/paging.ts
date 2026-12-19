@@ -8,6 +8,9 @@ import type { SearchResult } from "../../src/shopware/api-types.js";
 
 export const PAGE_SIZE = 500;
 
+/** Renew the Admin API token when it expires within this window (as in api-helpers.ts) */
+const SESSION_REFRESH_MARGIN_MS = 60_000;
+
 const SEARCH_PRODUCT = "searchProduct post /search/product";
 const SEARCH_PRODUCT_VISIBILITY = "searchProductVisibility post /search/product-visibility";
 
@@ -20,12 +23,25 @@ export async function search<T>(
     operation: string,
     body: Record<string, unknown>
 ): Promise<{ data: T[]; total: number }> {
+    renewExpiringSession(client);
     const { data } = await client.invoke(operation as never, { body } as never);
     const response = data as SearchResult<T>;
     return {
         data: response.data ?? [],
         total: response.total ?? 0,
     };
+}
+
+/**
+ * The official client only renews a token that has already expired. A token that expires
+ * while a slow request waits in PHP-FPM is rejected ("Access token could not be verified",
+ * seen in a 27-minute verify of a 250k catalog). Expiring it early makes invoke() renew it.
+ */
+function renewExpiringSession(client: AdminApiClient): void {
+    const session = client.getSessionData();
+    if (!session.accessToken) return;
+    if (session.expirationTime > Date.now() + SESSION_REFRESH_MARGIN_MS) return;
+    client.setSessionData({ ...session, expirationTime: 0 });
 }
 
 /**
