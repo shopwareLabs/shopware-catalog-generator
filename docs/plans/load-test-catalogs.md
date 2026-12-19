@@ -513,19 +513,27 @@ Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices
       (proxy timeout); search "pro" took 77 s ("11115 products found"). The listing filter
       aggregations run over all products in MySQL (`shipping-free-filter` alone >11 s, plus
       manufacturer, price, rating and property filters). Next: the same catalog with OpenSearch.
-    - **Verify did not finish** (stopped after 40 min in "Verifying products"). Measured on the
-      indexed store with the Admin API (`search/product`, visibility filter, full entities):
-      with `sort: id` (what `forEachPage` in `tests/e2e/verify.ts` sends) 20-23 s per page at
-      page 2 and at page 2000; without the sort 0.76 s at page 2000. Offset paging itself is
-      fast after the reindex (ids only: page 800 x 250 in 0.38 s), so keyset paging is not
-      needed. Paging by `autoIncrement` (sort + range filter, works over the API) was slower:
-      18 s for the first page. Next: page verify without the id sort but stable (e.g. look up
-      the blueprint's deterministic product IDs in `equalsAny` chunks).
+    - **Verify did not finish at first** (stopped after 40 min in "Verifying products"). Measured
+      on the indexed store with the Admin API: `search/product` with the visibility filter and
+      `sort: id` (what `forEachPage` sent) took 20-23 s per page for full entities and 25-30 s
+      for `search-ids`, at page 2 as at page 2000, so the sort over the joined rows is the cost,
+      not the offset. Without the sort: 0.76 s at page 2000, but the order is not stable.
+      Paging by `autoIncrement` (sort + range filter) was slower: 18 s for the first page.
+    - **Fixed:** `tests/e2e/paging.ts` `forEachVisibleProductPage` pages `product_visibility`
+      (filter `salesChannelId`, sort by its own id, `includes: productId`; 0.08-0.17 s per page
+      at pages 2-1000) and loads each page of 500 products by `ids` (0.16 s with `prices`). A
+      product has one visibility per SalesChannel, so pages do not overlap. A token renewal one
+      minute before expiry (like `api-helpers.ts`) fixed "Access token could not be verified"
+      in the product fields pass of the first 27-minute run.
+    - **Verify at 250k: passed in 30m51s** (four passes over all visible products, then the
+      feature checks). 744,452 visible products (250,092 parents plus variants), 250,000 with
+      weight, EAN and meta title, 264,450 with images, 13 manufacturers, 58 property groups,
+      both domains 200, all feature checks pass (6.7-only ones skipped).
     - Processors get the slice without the rejected products (`withoutRejectedProducts`).
     - `deleteEntities` deletes in syncs of 1,000 rows. The images and cross-selling cleanups
       sent every ID in one delete (514k `product_media` rows), the likely cause of the 500s;
       to be confirmed with the 250k cleanup.
-- Still open from this run: keyset paging for deep offsets.
+- Still open from this run: storefront check in the browser, 250k cleanup, worker-restart reindex.
 
 ### Core issue: a review write reindexes the whole product (https://github.com/shopware/shopware/issues/24401)
 
