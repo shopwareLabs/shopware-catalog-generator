@@ -437,6 +437,22 @@ describe("ShopwareHydrator hydrateEnvWithProductsDirect — rejected batches", (
         expect(syncs.filter((s) => s.entity === "product")).toHaveLength(1);
     });
 
+    test("reports the product IDs of a rejected batch", async () => {
+        const client = buildProductMockClient({
+            hasAlwaysValidRule: false,
+            capturedSyncs: [],
+            rejectSyncCall: 0,
+        });
+        const hydrator = new ShopwareHydrator(client);
+        const rejected: string[] = [];
+
+        await hydrator.hydrateEnvWithProductsDirect(products, "sc-id", "nav-id", (ids) =>
+            rejected.push(...ids)
+        );
+
+        expect(rejected).toEqual(products.slice(0, 50).map((p) => p.id));
+    });
+
     test("splits products into batches of 50", async () => {
         const syncs: Array<{ entity: string; action: string; payload: ProductSyncPayload[] }> = [];
         const client = buildProductMockClient({ hasAlwaysValidRule: false, capturedSyncs: syncs });

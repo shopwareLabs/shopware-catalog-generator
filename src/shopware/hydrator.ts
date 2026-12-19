@@ -579,11 +579,15 @@ export class ShopwareHydrator extends ShopwareClient {
     /**
      * Direct product creation with explicit category IDs
      * Used by the new generate flow that passes all category assignments
+     *
+     * @param onRejected - Called with the product IDs of every batch Shopware rejected
+     * @returns Number of products Shopware accepted
      */
     async hydrateEnvWithProductsDirect(
         products: DirectProductInput[],
         salesChannelId: string,
-        navigationCategoryId: string
+        navigationCategoryId: string,
+        onRejected?: (productIds: string[]) => void
     ): Promise<number> {
         if (!this.isAuthenticated()) {
             return 0;
@@ -632,6 +636,7 @@ export class ShopwareHydrator extends ShopwareClient {
                     request: batch.slice(0, 2),
                     response: error,
                 });
+                onRejected?.(batch.map((p) => p.id));
             }
         }
 

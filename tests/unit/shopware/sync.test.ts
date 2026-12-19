@@ -915,7 +915,8 @@ describe("syncProducts", () => {
                 }),
             ]),
             salesChannel.id,
-            salesChannel.navigationCategoryId
+            salesChannel.navigationCategoryId,
+            expect.any(Function)
         );
 
         logger.setMcpMode(false);
@@ -986,7 +987,8 @@ describe("syncProducts", () => {
                 }),
             ]),
             salesChannel.id,
-            salesChannel.navigationCategoryId
+            salesChannel.navigationCategoryId,
+            expect.any(Function)
         );
 
         logger.setMcpMode(false);
@@ -1070,7 +1072,8 @@ describe("syncProducts", () => {
                 }),
             ]),
             salesChannel.id,
-            salesChannel.navigationCategoryId
+            salesChannel.navigationCategoryId,
+            expect.any(Function)
         );
 
         logger.setMcpMode(false);
@@ -1293,13 +1296,21 @@ describe("syncProducts — upload result", () => {
             SHOPWARE_67
         );
 
-        expect(result).toEqual({ synced: 2, failed: 0 });
+        expect(result).toEqual({ synced: 2, failed: 0, rejectedIds: [] });
     });
 
     test("reports products from rejected batches as failed", async () => {
         const dataHydrator = createMockDataHydrator();
         (dataHydrator.hydrateEnvWithProductsDirect as ReturnType<typeof mock>).mockImplementation(
-            async () => 1
+            async (
+                _products: unknown[],
+                _salesChannelId: string,
+                _navigationCategoryId: string,
+                onRejected: (ids: string[]) => void
+            ) => {
+                onRejected(["p-2", "p-3"]);
+                return 1;
+            }
         );
         const blueprint = createTestBlueprint({
             products: [
@@ -1318,7 +1329,7 @@ describe("syncProducts — upload result", () => {
             SHOPWARE_67
         );
 
-        expect(result).toEqual({ synced: 1, failed: 2 });
+        expect(result).toEqual({ synced: 1, failed: 2, rejectedIds: ["p-2", "p-3"] });
     });
 });
 

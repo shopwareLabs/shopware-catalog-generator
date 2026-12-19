@@ -144,7 +144,11 @@ when a per-product processor is selected.
 (`blueprint/scale.ts`) before the upload. The SalesChannel, categories and property groups are
 synced again (idempotent upserts of the seed-sized tree; they also map the blueprint IDs to the
 Shopware IDs every slice uses), then `planSliceUpload()` uploads slice `fromSlice` instead of
-slice 1 and passes `start` to `runProcessorsInSlices`. `process` also needs a per-product
+slice 1 and passes `start` to `runProcessorsInSlices`.
+
+**Rejected products:** `syncProducts` returns the IDs of rejected batches (`rejectedIds`), and
+`withoutRejectedProducts()` drops them from the slice the processors get, so one rejected batch
+does not fail whole 250-row processor chunks (foreign key errors, updates treated as inserts). `process` also needs a per-product
 processor in the selection to resume, otherwise it returns an error line.
 
 ## generate-service.ts

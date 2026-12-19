@@ -14,6 +14,7 @@ import {
     planSliceUpload,
     runGenerate,
     runProcessorsForSalesChannel,
+    withoutRejectedProducts,
 } from "../../../src/services/generate-service.js";
 import {
     createTestBlueprint,
@@ -55,11 +56,13 @@ describe("formatProcessorErrorLine", () => {
 
 describe("formatProductSyncErrorLine", () => {
     test("returns undefined when every product was uploaded", () => {
-        expect(formatProductSyncErrorLine({ synced: 90, failed: 0 })).toBeUndefined();
+        expect(
+            formatProductSyncErrorLine({ synced: 90, failed: 0, rejectedIds: [] })
+        ).toBeUndefined();
     });
 
     test("builds an Error: line with the failed and total product count", () => {
-        expect(formatProductSyncErrorLine({ synced: 40, failed: 50 })).toBe(
+        expect(formatProductSyncErrorLine({ synced: 40, failed: 50, rejectedIds: [] })).toBe(
             "Error: 50 of 90 products failed to upload (see log for the Shopware response)"
         );
     });
@@ -116,6 +119,23 @@ describe("planSliceUpload", () => {
         expect((await slices.load(5)).products[0]?.id).toBe("p5");
         await slices.load(6);
         expect(uploaded).toEqual([5, 6]);
+    });
+});
+
+describe("withoutRejectedProducts", () => {
+    const slice = createTestBlueprint({
+        products: ["p1", "p2", "p3"].map((id) => createTestProduct({ id })),
+    });
+
+    test("leaves the products Shopware rejected out of the slice", () => {
+        const result = withoutRejectedProducts(slice, ["p2"]);
+
+        expect(result.products.map((p) => p.id)).toEqual(["p1", "p3"]);
+        expect(slice.products).toHaveLength(3);
+    });
+
+    test("returns the slice itself when nothing was rejected", () => {
+        expect(withoutRejectedProducts(slice, [])).toBe(slice);
     });
 });
 

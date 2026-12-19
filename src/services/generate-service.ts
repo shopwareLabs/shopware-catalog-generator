@@ -440,8 +440,9 @@ async function uploadCatalog(
     input.cache.saveHydratedBlueprint(salesChannelName, blueprint);
 
     // A rejected batch does not stop the run: post-processors still finish the products that
-    // were uploaded, and the error line at the end makes the CLI exit non-zero.
-    const productSync: ProductSyncResult = { synced: 0, failed: 0 };
+    // were uploaded (the rejected ones are left out of the slice), and the error line at the
+    // end makes the CLI exit non-zero.
+    const productSync: ProductSyncResult = { synced: 0, failed: 0, rejectedIds: [] };
     const uploadSlice = async (index: number): Promise<HydratedBlueprint> => {
         const slice = catalogSlice(blueprint, index);
         const result = await syncProducts(
@@ -454,8 +455,9 @@ async function uploadCatalog(
         );
         productSync.synced += result.synced;
         productSync.failed += result.failed;
+        productSync.rejectedIds.push(...result.rejectedIds);
         out.push(formatSliceSync(result, slice, blueprint, index));
-        return slice;
+        return withoutRejectedProducts(slice, result.rejectedIds);
     };
     const slices = await planSliceUpload(
         catalogSliceCount(blueprint),
@@ -464,6 +466,20 @@ async function uploadCatalog(
     );
     progress("upload", 4, 4);
     return { salesChannel, categories: categoryIdMap.size, productSync, slices };
+}
+
+/**
+ * The slice without the products Shopware rejected. Processors would otherwise write their
+ * rows for missing products, and Shopware fails the whole chunk (foreign key errors, updates
+ * of a missing product treated as inserts).
+ */
+export function withoutRejectedProducts(
+    slice: HydratedBlueprint,
+    rejectedIds: string[]
+): HydratedBlueprint {
+    if (rejectedIds.length === 0) return slice;
+    const rejected = new Set(rejectedIds);
+    return { ...slice, products: slice.products.filter((p) => !rejected.has(p.id)) };
 }
 
 /** "Synced n of m products", with the slice for a scaled catalog */

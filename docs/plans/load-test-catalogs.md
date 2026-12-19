@@ -453,6 +453,48 @@ Measured against the 10k `loadtest` data, one sync per request, sequential, samp
 - Next: a 250k run on lane 66 with `test-e2e.sh` (one queue reindex in the lane), then 1M, with
   and without OpenSearch, then lane 67.
 
+### 2026-12-18/19, lane 66 (same settings, no OpenSearch), 250,000 products
+
+Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices of up to
+10,080 products (whole copies). Run with
+`./test-e2e.sh --sw-dev=66 --reuse=loadtest --skip-hydrate --languages=none`.
+
+- **Cleanup of the old 100k store: 6,322 s (1 h 45 min), 2.8 GB peak RSS.**
+    - "Found 297764 products" and "514423 product media entries" (variants and earlier runs).
+    - The core cleanup deleted 100,000 products by blueprint ID, 70 categories, 29 unused
+      property groups and 343 orphaned media.
+    - The `images` cleanup failed after 2,934 s and the `cross-selling` cleanup after 2,564 s,
+      both with `_action/sync` 500. Cause not investigated yet (one delete with 514k
+      `product_media` IDs is a suspect).
+    - Most of the time was paging, not deleting: `searchAllByFilter` sent
+      `total-count-mode: 1`, so every page ran a `COUNT(*)` over product ⨝ visibility,
+      4-10+ s per page (seen in `information_schema.processlist`). Fixed: pages are read
+      until a short page, without a count (`total` without exact mode is the page length,
+      `EntitySearcher.php:160-165` in 6.6). Pages then took under a second. Deep offsets
+      are still slow (~5 min to list 100k IDs).
+- **Scale to 250k: 11.6 s, 112 MB RSS.**
+- **Upload with processors: 6,270 s (1 h 44 min, ~4 min per slice), 961 MB max RSS.**
+  Per slice: variants ~28 s, manufacturers ~17 s, images ~15 s, cross-selling ~12 s,
+  reviews ~2 s; the rest is the product upload (syncs of 50, indexing on).
+- **Failure: the admin token expired.** Shopware answered 401 "Access token could not be
+  verified" for 1 batch (50 products) in slice 6 and 65 batches (3,250 products) in slice 12;
+  `generate` failed with "3300 of 250000 products failed to upload". The official client renews
+  only an already expired token, so a token sent shortly before expiry can arrive expired.
+  The next slice's per-product processors then failed whole 250-row chunks: cross-selling and
+  review rows with FK error 1452, image, manufacturer and variant updates with "taxId should
+  not be blank" (an update of a missing product is an insert).
+- Changes after this run:
+    - `sync()` retries once with a new token on 401 (Shopware rejects the token before it runs
+      the sync, so the retry is safe).
+    - `--from-slice=N` on `generate` and `process` (1-based, matches "Slice N/25"): resume a
+      scaled upload. Slices before N are neither uploaded nor processed, the store setup
+      (SalesChannel, categories, property groups) still runs because it maps the IDs.
+    - `test-e2e.sh`: `E2E_GENERATE_ARGS` (e.g. `--from-slice=6`) and `--skip-processors`
+      (phase 4 would run every processor over all 25 slices again).
+- Repair run 2026-12-19 from slice 6: see below.
+    - Processors get the slice without the rejected products (`withoutRejectedProducts`).
+- Still open from this run: the cleanup 500s, keyset paging for deep offsets.
+
 ### Core issue: a review write reindexes the whole product (https://github.com/shopware/shopware/issues/24401)
 
 - `ProductReviewDefinition::getParentDefinitionClass()` returns `ProductDefinition` (`:56-59`), so

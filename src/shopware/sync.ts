@@ -516,10 +516,12 @@ export async function syncProducts(
     };
     const productsToCreate = blueprint.products.map((p) => toProductToCreate(p, lookups));
 
+    const rejectedIds: string[] = [];
     const synced = await dataHydrator.hydrateEnvWithProductsDirect(
         productsToCreate,
         salesChannel.id,
-        salesChannel.navigationCategoryId
+        salesChannel.navigationCategoryId,
+        (ids) => rejectedIds.push(...ids)
     );
     const failed = productsToCreate.length - synced;
     logger.info(`  Synced ${synced} products`, { cli: true });
@@ -528,7 +530,7 @@ export async function syncProducts(
             cli: true,
         });
     }
-    return { synced, failed };
+    return { synced, failed, rejectedIds };
 }
 
 type HydratedProduct = HydratedBlueprint["products"][number];
