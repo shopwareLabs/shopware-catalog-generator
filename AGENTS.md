@@ -1572,6 +1572,8 @@ are the processor names (`cms-home`, `customers`, ...). Unknown names fail with 
 ./test-e2e.sh --cleanup=music             # Only cleanup specific SalesChannel
 ./test-e2e.sh --sw-dev=67 --reuse=music --skip-hydrate  # Run against a local sw-dev lane
 ./test-e2e.sh --reuse=music --languages=none  # Skip the translation step (default: de-DE)
+./test-e2e.sh --reuse=music --skip-hydrate --skip-processors  # Upload only, no phase 4 (generate runs every processor)
+E2E_GENERATE_ARGS="--from-slice=6" ./test-e2e.sh --sw-dev=66 --reuse=loadtest --skip-hydrate --skip-processors  # Resume a scaled upload
 ./test-e2e.sh --sw-dev=67 --template=fashion  # Upload a published template, no AI key needed
 bun run test:verify --name=music          # Verify Shopware data
 ```

@@ -13,6 +13,7 @@
 #   ./test-e2e.sh --reuse=<name>                                     # Reuse existing blueprint, run hydrate → upload → verify
 #   ./test-e2e.sh --reuse=<name> --skip-hydrate                      # Skip AI, just upload → verify
 #   ./test-e2e.sh --reuse=<name> --skip-upload                       # Just verify existing data
+#   ./test-e2e.sh --reuse=<name> --skip-hydrate --skip-processors    # Upload (generate runs every processor), no phase 4
 #   ./test-e2e.sh --cleanup=<name>                                   # Only cleanup specific SalesChannel
 #   ./test-e2e.sh --sw-dev=67 --reuse=<name> --skip-hydrate          # Run against a local sw-dev lane
 #   ./test-e2e.sh --reuse=<name> --languages=none                    # English only (default: de-DE)
@@ -26,6 +27,8 @@
 # - E2E_LANGUAGES   translation locales for the hydrate phase (default de-DE, "none" to skip);
 #                   --languages=... overrides it. Unchanged texts are reused, so reruns are cheap.
 # - E2E_RESULT_DIR  if set, writes steps.tsv (step, status) and verify.json there
+# - E2E_GENERATE_ARGS extra arguments for the upload step's `generate`, split on spaces
+#                   (e.g. "--from-slice=6" to resume a scaled catalog)
 #
 # --sw-dev=<lane> targets a local sw-dev lane (see `sw-dev list`) instead of .env:
 # - SW_ENV_URL is set to the lane's APP_URL
@@ -73,6 +76,7 @@ done
 SKIP_HYDRATE=false
 SKIP_UPLOAD=false
 SKIP_VERIFY=false
+SKIP_PROCESSORS=false
 CLEANUP_ONLY=""
 REUSE_NAME=""
 INSPIRE_URL=""
@@ -93,6 +97,9 @@ for arg in "$@"; do
             ;;
         --skip-verify)
             SKIP_VERIFY=true
+            ;;
+        --skip-processors)
+            SKIP_PROCESSORS=true
             ;;
         --cleanup=*)
             CLEANUP_ONLY="${arg#*=}"
@@ -372,7 +379,7 @@ echo "=== E2E Test: $TEST_SALESCHANNEL ==="
 echo "Target: $SW_URL"
 echo "Description: $TEST_DESCRIPTION"
 [ -n "$INSPIRE_URL" ] && echo "Inspire URL: $INSPIRE_URL"
-echo "Phases: create=$([[ $SKIP_CREATE == true ]] && echo skip || echo run) | inspire=$([[ -z $INSPIRE_URL ]] && echo skip || echo run) | hydrate=$([[ $SKIP_HYDRATE == true ]] && echo skip || echo run) | upload=$([[ $SKIP_UPLOAD == true ]] && echo skip || echo run) | verify=$([[ $SKIP_VERIFY == true ]] && echo skip || echo run)"
+echo "Phases: create=$([[ $SKIP_CREATE == true ]] && echo skip || echo run) | inspire=$([[ -z $INSPIRE_URL ]] && echo skip || echo run) | hydrate=$([[ $SKIP_HYDRATE == true ]] && echo skip || echo run) | upload=$([[ $SKIP_UPLOAD == true ]] && echo skip || echo run) | processors=$([[ $SKIP_UPLOAD == true || $SKIP_PROCESSORS == true ]] && echo skip || echo run) | verify=$([[ $SKIP_VERIFY == true ]] && echo skip || echo run)"
 echo ""
 
 # Function to cleanup on exit
@@ -517,13 +524,14 @@ elif [ ! -f "$CACHE_ROOT/sales-channels/$TEST_SALESCHANNEL/hydrated-blueprint.js
     echo "[3/5] Skipping upload (no hydrated blueprint)"
 else
     echo "[3/5] Uploading to Shopware..."
-    run_step upload bun run generate --name="$TEST_SALESCHANNEL" --skip-reindex
+    # shellcheck disable=SC2086 # E2E_GENERATE_ARGS is a space-separated argument list
+    run_step upload bun run generate --name="$TEST_SALESCHANNEL" --skip-reindex $E2E_GENERATE_ARGS
     echo "✓ Uploaded to Shopware"
 fi
 echo ""
 
 # Phase 4: Run post-processors
-if [ "$SKIP_UPLOAD" = true ]; then
+if [ "$SKIP_UPLOAD" = true ] || [ "$SKIP_PROCESSORS" = true ]; then
     echo "[4/5] Skipping post-processors"
 elif [ ! -f "$CACHE_ROOT/sales-channels/$TEST_SALESCHANNEL/hydrated-blueprint.json" ]; then
     echo "[4/5] Skipping post-processors (no hydrated blueprint)"
