@@ -198,14 +198,20 @@ failed_before=\$(count failed)
 started=\$(date +%s)
 php bin/console dal:refresh:index --use-queue --no-progress >/dev/null || exit 1
 echo "Queued \$(count async) indexing messages, $REINDEX_WORKERS workers"
-pids=""
+# Workers restart after their time limit (memory) until the queue is empty: a fixed limit let
+# the indexing of 250k products stall with messages left (the count never reaches 0)
+stop=/tmp/catalog-generator-reindex-stop
+rm -f "\$stop"
 for i in \$(seq 1 $REINDEX_WORKERS); do
-    php -d memory_limit=1G bin/console messenger:consume async --time-limit=7200 -q >/dev/null 2>&1 &
-    pids="\$pids \$!"
+    while [ ! -f "\$stop" ]; do
+        php -d memory_limit=1G bin/console messenger:consume async --time-limit=900 -q >/dev/null 2>&1
+    done &
 done
 while [ "\$(count async)" -gt 0 ]; do sleep 10; done
-kill \$pids 2>/dev/null
+touch "\$stop"
+php bin/console messenger:stop-workers >/dev/null 2>&1
 wait
+rm -f "\$stop"
 echo "Indexed in \$(( \$(date +%s) - started ))s"
 failed_after=\$(count failed)
 [ "\$failed_after" -le "\$failed_before" ] || { echo "ERROR: \$(( failed_after - failed_before )) indexing messages failed"; exit 1; }
