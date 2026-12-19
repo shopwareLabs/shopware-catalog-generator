@@ -513,6 +513,14 @@ Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices
       (proxy timeout); search "pro" took 77 s ("11115 products found"). The listing filter
       aggregations run over all products in MySQL (`shipping-free-filter` alone >11 s, plus
       manufacturer, price, rating and property filters). Next: the same catalog with OpenSearch.
+    - **Verify did not finish** (stopped after 40 min in "Verifying products"). Measured on the
+      indexed store with the Admin API (`search/product`, visibility filter, full entities):
+      with `sort: id` (what `forEachPage` in `tests/e2e/verify.ts` sends) 20-23 s per page at
+      page 2 and at page 2000; without the sort 0.76 s at page 2000. Offset paging itself is
+      fast after the reindex (ids only: page 800 x 250 in 0.38 s), so keyset paging is not
+      needed. Paging by `autoIncrement` (sort + range filter, works over the API) was slower:
+      18 s for the first page. Next: page verify without the id sort but stable (e.g. look up
+      the blueprint's deterministic product IDs in `equalsAny` chunks).
     - Processors get the slice without the rejected products (`withoutRejectedProducts`).
     - `deleteEntities` deletes in syncs of 1,000 rows. The images and cross-selling cleanups
       sent every ID in one delete (514k `product_media` rows), the likely cause of the 500s;
