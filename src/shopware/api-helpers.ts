@@ -63,6 +63,9 @@ interface SearchResponse<T = Record<string, unknown>> {
  */
 const SESSION_REFRESH_MARGIN_MS = 60_000;
 
+/** Rows per delete sync in deleteEntities (a 500k-row delete failed with a 500) */
+const DELETE_CHUNK_SIZE = 1000;
+
 /** Token getter function type */
 export type TokenGetter = () => Promise<string>;
 
@@ -281,17 +284,13 @@ export class ShopwareApiHelpers implements ShopwareApi {
      * Batch delete entities by IDs
      */
     async deleteEntities(entity: string, ids: string[]): Promise<void> {
-        if (ids.length === 0) return;
-
-        const payload = ids.map((id) => ({ id }));
-
-        await this.syncEntities({
-            [`delete-${entity}`]: {
-                entity,
-                action: "delete",
-                payload,
-            },
-        });
+        // One sync per chunk: a single delete of 500k product_media rows failed with a 500
+        for (let start = 0; start < ids.length; start += DELETE_CHUNK_SIZE) {
+            const payload = ids.slice(start, start + DELETE_CHUNK_SIZE).map((id) => ({ id }));
+            await this.syncEntities({
+                [`delete-${entity}`]: { entity, action: "delete", payload },
+            });
+        }
     }
 
     /**

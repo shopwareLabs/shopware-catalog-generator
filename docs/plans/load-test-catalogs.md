@@ -493,7 +493,10 @@ Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices
       (phase 4 would run every processor over all 25 slices again).
 - Repair run 2026-12-19 from slice 6: see below.
     - Processors get the slice without the rejected products (`withoutRejectedProducts`).
-- Still open from this run: the cleanup 500s, keyset paging for deep offsets.
+    - `deleteEntities` deletes in syncs of 1,000 rows. The images and cross-selling cleanups
+      sent every ID in one delete (514k `product_media` rows), the likely cause of the 500s;
+      to be confirmed with the 250k cleanup.
+- Still open from this run: keyset paging for deep offsets.
 
 ### Core issue: a review write reindexes the whole product (https://github.com/shopware/shopware/issues/24401)
 
