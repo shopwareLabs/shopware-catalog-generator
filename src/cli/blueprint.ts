@@ -1,5 +1,5 @@
 /**
- * Blueprint CLI commands: create, estimate, hydrate, translate, fix, inspire.
+ * Blueprint CLI commands: create, estimate, hydrate, translate, fix, inspire, scale.
  *
  * Thin wrappers around the shared command specs (src/services/commands.ts), which the MCP
  * tools use as well.
@@ -15,6 +15,7 @@ import {
     BLUEPRINT_FIX,
     BLUEPRINT_HYDRATE,
     BLUEPRINT_INSPIRE,
+    BLUEPRINT_SCALE,
     BLUEPRINT_TRANSLATE,
 } from "../services/commands.js";
 import { runCliCommand } from "./command.js";
@@ -54,4 +55,8 @@ export function blueprintInspire(args: CliArgs, services?: Services): Promise<vo
 
 export function blueprintFix(args: CliArgs, services?: Services): Promise<void> {
     return runCliCommand(BLUEPRINT_FIX, args, { errorCode: "FIX_FAILED", services });
+}
+
+export function blueprintScale(args: CliArgs, services?: Services): Promise<void> {
+    return runCliCommand(BLUEPRINT_SCALE, args, { errorCode: "SCALE_FAILED", services });
 }

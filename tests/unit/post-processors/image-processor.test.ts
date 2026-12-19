@@ -816,3 +816,68 @@ describe("ImageProcessor - accessibility and social sharing", () => {
         });
     });
 });
+
+describe("ImageProcessor with shared images (blueprint scale copies)", () => {
+    const front = [{ view: "front" as const, prompt: "front" }];
+
+    function setup() {
+        const blueprint = createTestBlueprint({
+            products: [
+                createTestProduct({
+                    id: "src",
+                    name: "Speaker",
+                    metadata: createMockProductMetadata({ imageDescriptions: front }),
+                }),
+                createTestProduct({
+                    id: "copy",
+                    name: "Speaker Series 0001",
+                    metadata: createMockProductMetadata({
+                        imageDescriptions: front,
+                        imageSourceId: "src",
+                    }),
+                }),
+            ],
+        });
+        const { context, mockApi } = createTestContext({
+            blueprint,
+            metadataMap: new Map([
+                ["src", { imageDescriptions: front }],
+                ["copy", { imageDescriptions: front, imageSourceId: "src" }],
+            ]),
+            // A cached copy image must not be uploaded either
+            cachedImages: new Set(["src-front", "copy-front"]),
+        });
+        mockApi.mockPostResponse("search/product", { data: [{ id: "src", media: [] }] });
+        mockApi.mockPostResponse("search/media", { data: [] });
+        mockApi.mockPostResponse("search/media-folder", { data: [{ id: "folder-1" }] });
+        mockApi.mockSearchResponse("product-media", [
+            { productId: "src", mediaId: "m-src", position: 0 },
+        ]);
+        return { context, mockApi };
+    }
+
+    test("uploads the source images once and links them to the copy", async () => {
+        const { context, mockApi } = setup();
+
+        const result = await ImageProcessor.process(context);
+
+        expect(result.errors).toEqual([]);
+        expect(result.processed).toBe(2);
+        expect(mockApi.getCallsByEndpoint("_action/media/")).toHaveLength(1);
+        const productSearches = mockApi.getCallsByEndpoint("search/product");
+        expect(JSON.stringify(productSearches)).not.toContain('"copy"');
+        const syncs = JSON.stringify(mockApi.getCallsByEndpoint("_action/sync"));
+        expect(syncs).toContain("sharedProductMedia");
+        expect(syncs).toContain('"mediaId":"m-src"');
+    });
+
+    test("dry run uploads and links nothing", async () => {
+        const { context, mockApi } = setup();
+        context.options.dryRun = true;
+
+        await ImageProcessor.process(context);
+
+        expect(mockApi.getCallsByEndpoint("_action/sync")).toHaveLength(0);
+        expect(mockApi.getCallsByEndpoint("_action/media/")).toHaveLength(0);
+    });
+});

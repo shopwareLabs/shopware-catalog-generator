@@ -959,6 +959,7 @@ Return JSON in this exact format:
             category: categories.nameById.get(product.primaryCategoryId) || "Unknown",
             productId: product.id,
             colors: productColorPreferences(content.properties, content.variantColors),
+            properties: content.properties,
         });
         return configs.length > 0 ? configs : undefined;
     }

@@ -15,6 +15,7 @@ import {
     buildReferenceText,
     HomeProcessor,
     homeFeaturesFor,
+    homeSlotUpdates,
 } from "../../../../src/post-processors/cms/home-processor.js";
 import {
     createTestBlueprint,
@@ -97,6 +98,41 @@ function createContextWithFetch(options: { dryRun?: boolean } = {}): {
 
     return { context, fetchCalls };
 }
+
+/** An existing homepage as Shopware returns it (hero text + reference text slots) */
+const existingHomePage = {
+    id: "cms-home-1",
+    sections: [
+        {
+            position: 0,
+            blocks: [
+                {
+                    position: 0,
+                    slots: [
+                        { id: "slot-img", slot: "left", config: {} },
+                        {
+                            id: "slot-hero",
+                            slot: "right",
+                            config: {
+                                content: { source: "static", value: "<p>old 10 products</p>" },
+                                verticalAlign: { source: "static", value: "center" },
+                            },
+                        },
+                    ],
+                },
+            ],
+        },
+        {
+            position: 1,
+            blocks: [
+                {
+                    position: 0,
+                    slots: [{ id: "slot-ref", slot: "content", config: {} }],
+                },
+            ],
+        },
+    ],
+};
 
 function createApiContext(): {
     context: PostProcessorContext;
@@ -234,6 +270,61 @@ describe("HomeProcessor", () => {
             expect(result.processed).toBe(1);
             expect(result.errors).toEqual([]);
             expect(mockApi.getCallsByEndpoint("_action/sync").length).toBeGreaterThan(0);
+        });
+
+        test("rewrites the text slots of an existing homepage with the current counts", async () => {
+            const { context, mockApi } = createApiContext();
+            mockApi.mockPostResponse("search/cms-page", { data: [existingHomePage] });
+            mockApi.mockSearchResponse("cms-page", [existingHomePage]);
+
+            const result = await HomeProcessor.process(context);
+
+            expect(result.errors).toEqual([]);
+            const update = mockApi
+                .getCallsByEndpoint("_action/sync")
+                .map((call) => call.body)
+                .find((body) => JSON.stringify(body).includes("updateHomeTexts"));
+            const payload = JSON.parse(JSON.stringify(update)).updateHomeTexts.payload;
+            expect(payload.map((row: { id: string }) => row.id)).toEqual(["slot-hero", "slot-ref"]);
+            expect(payload[0].config.content.value).toContain("20");
+            expect(payload[0].config.verticalAlign).toEqual({ source: "static", value: "center" });
+        });
+    });
+
+    describe("homeSlotUpdates", () => {
+        test("writes the texts into matching slots and keeps the other config", () => {
+            const updates = homeSlotUpdates(
+                {
+                    pageName: HOME_LISTING_PAGE.name,
+                    sections: [
+                        {
+                            position: 0,
+                            blocks: [
+                                {
+                                    position: 0,
+                                    slots: [
+                                        { id: "img", slot: "left", config: null },
+                                        { id: "txt", slot: "right", config: { a: 1 } },
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+                { "0.0.right": "<p>new</p>" }
+            );
+
+            expect(updates).toEqual([
+                {
+                    id: "txt",
+                    config: { a: 1, content: { source: "static", value: "<p>new</p>" } },
+                },
+            ]);
+        });
+
+        test("returns nothing when no slot matches", () => {
+            const page = { pageName: "x", sections: [] };
+            expect(homeSlotUpdates(page, { "0.0.right": "<p>new</p>" })).toEqual([]);
         });
     });
 
@@ -381,6 +472,20 @@ describe("buildHomeSlotTexts", () => {
         expect(Object.keys(slots)).toEqual(["0.0.right", "1.0.content"]);
         expect(slots["0.0.right"]).toContain("Supported Features:");
         expect(slots["1.0.content"]).toContain("Demo Accounts");
+    });
+
+    test("counts every product of a scaled catalog, not only copy 0", () => {
+        const scaled = {
+            ...blueprint,
+            scale: {
+                seed: "electronics",
+                products: 250_000,
+                sliceSize: 10_080,
+                seedProductIds: { p1: "seed-p1" },
+            },
+        };
+        const slots = buildHomeSlotTexts(scaled, features, null);
+        expect(slots["0.0.right"]).toContain("It includes 250000 Products");
     });
 
     test("uses translated fixture texts and keeps URLs", () => {

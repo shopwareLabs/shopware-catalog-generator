@@ -28,31 +28,23 @@ import {
     PACKAGING_UNITS,
     PROMOTIONS,
 } from "../fixtures/index.js";
-import { searchAllByEqualsAny, searchAllByFilter } from "../shopware/api-helpers.js";
+import {
+    searchAllByEqualsAny,
+    searchAllByFilter,
+    type SyncOperation,
+} from "../shopware/api-helpers.js";
 import {
     getShopLanguages,
     loadAllTranslations,
     planLanguageContent,
 } from "../shopware/languages.js";
 import { buildTranslationOperations } from "../shopware/translation-payload.js";
-import { buildBlueprintCategoryPathMap, logger, toStoreScopedName } from "../utils/index.js";
+import { buildBlueprintCategoryPathMap, logger } from "../utils/index.js";
+import { loadCmsPage } from "./cms/cms-page-loader.js";
 import { buildHomeSlotTexts, homeFeaturesFor } from "./cms/home-processor.js";
 import { viewFromFileName } from "./image-utils.js";
+import { syncWithRetry } from "./processor-utils.js";
 import { variantImageMediaId } from "./variant-image-processor.js";
-
-interface CmsPageRow {
-    sections?: Array<{
-        position: number;
-        blocks?: Array<{
-            position: number;
-            slots?: Array<{ id: string; slot: string; config?: Record<string, unknown> | null }>;
-        }>;
-    }>;
-}
-
-const CMS_PAGE_ASSOCIATIONS = {
-    sections: { associations: { blocks: { associations: { slots: {} } } } },
-};
 
 function describeLanguages(languages: LanguageContent[]): string {
     return languages
@@ -60,36 +52,6 @@ function describeLanguages(languages: LanguageContent[]): string {
             content.kind === "source" ? `${language.locale} (English)` : language.locale
         )
         .join(", ");
-}
-
-/** Read one CMS page of this store (sections > blocks > slots) by its fixture name */
-async function loadCmsPage(
-    context: PostProcessorContext,
-    pageName: string
-): Promise<CmsPageStructure | null> {
-    const rows = await context.api.searchEntities<CmsPageRow>(
-        "cms-page",
-        [
-            {
-                type: "equals",
-                field: "name",
-                value: toStoreScopedName(pageName, context.salesChannelName),
-            },
-        ],
-        { limit: 1, associations: CMS_PAGE_ASSOCIATIONS }
-    );
-    const row = rows[0];
-    if (!row) return null;
-    return {
-        pageName,
-        sections: (row.sections ?? []).map((section) => ({
-            position: section.position,
-            blocks: (section.blocks ?? []).map((block) => ({
-                position: block.position,
-                slots: block.slots ?? [],
-            })),
-        })),
-    };
 }
 
 /** Read the AI-hydrated CMS pages of this store */
@@ -314,16 +276,32 @@ class TranslationProcessorImpl implements PostProcessor {
             return result(records, 0);
         }
 
-        try {
-            await context.api.syncEntities(operations);
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            return result(0, 0, [`Failed to write translations: ${message}`]);
-        }
+        const errors = await writeTranslationOperations(context, operations);
+        if (errors.length > 0) return result(0, 0, errors);
 
         logger.info(`    ✓ Wrote translations: ${summary}`, { cli: true });
         return result(records, 0);
     }
+}
+
+/**
+ * One sync per operation (the payload builder splits rows into operations of 100), one
+ * after another: a single request with every language and entity grows with the catalog.
+ */
+async function writeTranslationOperations(
+    context: PostProcessorContext,
+    operations: Record<string, SyncOperation>
+): Promise<string[]> {
+    const errors: string[] = [];
+    for (const [key, operation] of Object.entries(operations)) {
+        const sync = await syncWithRetry(context, key, { [key]: operation });
+        if (!sync.ok) {
+            errors.push(
+                `Failed to write translations (${key}): ${sync.status} - ${sync.errorText ?? ""}`
+            );
+        }
+    }
+    return errors;
 }
 
 export const TranslationProcessor = new TranslationProcessorImpl();

@@ -10,6 +10,7 @@
  */
 
 import type { CmsPageFixture, PromotionDefinition } from "../../fixtures/index.js";
+import type { CmsPageStructure } from "../../shopware/index.js";
 import type { HydratedBlueprint } from "../../types/index.js";
 import type {
     PostProcessor,
@@ -18,6 +19,7 @@ import type {
     PostProcessorResult,
 } from "../index.js";
 
+import { catalogProductCount } from "../../blueprint/scale.js";
 import {
     DEMO_CUSTOMERS,
     DEMO_PASSWORD,
@@ -33,7 +35,9 @@ import {
     countCategories,
     logger,
 } from "../../utils/index.js";
+import { syncWithRetry } from "../processor-utils.js";
 import { BaseCmsProcessor } from "./base-processor.js";
+import { cmsSlotKey, loadCmsPage } from "./cms-page-loader.js";
 
 /** Fixture texts of one language (English when null) */
 type Texts = Readonly<Record<string, string>> | null;
@@ -230,13 +234,38 @@ export function buildHomeSlotTexts(
         [HOME_HERO_SLOT_KEY]: buildHeroText(
             salesChannel.name,
             salesChannel.description,
-            blueprint.products.length,
+            catalogProductCount(blueprint),
             countCategories(blueprint.categories),
             features,
             texts
         ),
         [HOME_REFERENCE_SLOT_KEY]: buildReferenceText(salesChannel.name, features, texts),
     };
+}
+
+/**
+ * Slot updates that write the given texts ("<section>.<block>.<slot>" -> HTML) into the
+ * matching slots of a loaded page, keeping the rest of each slot config.
+ *
+ * Exported for testing.
+ */
+export function homeSlotUpdates(
+    page: CmsPageStructure,
+    slotTexts: Readonly<Record<string, string>>
+): Array<{ id: string; config: Record<string, unknown> }> {
+    return page.sections.flatMap((section) =>
+        section.blocks.flatMap((block) =>
+            block.slots.flatMap((slot) => {
+                const html = slotTexts[cmsSlotKey(section.position, block.position, slot.slot)];
+                if (!html) return [];
+                const config = {
+                    ...(slot.config ?? {}),
+                    content: { source: "static", value: html },
+                };
+                return [{ id: slot.id, config }];
+            })
+        )
+    );
 }
 
 const HOME_HERO_IMAGE_KEY = "home-hero";
@@ -280,6 +309,7 @@ class HomeProcessorImpl extends BaseCmsProcessor implements PostProcessor {
                 logger.info(`    ✓ Created homepage CMS layout`, { cli: true });
             } else {
                 logger.info(`    ⊘ Homepage CMS layout already exists`, { cli: true });
+                errors.push(...(await this.refreshHomeTexts(context)));
             }
 
             // Always ensure root category has the CMS page assigned
@@ -356,14 +386,9 @@ class HomeProcessorImpl extends BaseCmsProcessor implements PostProcessor {
     private async buildPopulatedFixture(context: PostProcessorContext): Promise<CmsPageFixture> {
         const cloned = cloneDeep(this.pageFixture);
         const { salesChannel } = context.blueprint;
-        const productCount = context.blueprint.products.length;
+        const productCount = catalogProductCount(context.blueprint);
         const categoryCount = countCategories(context.blueprint.categories);
-        const active = context.options.activeProcessors ?? [];
-        const features: HomeFeatures = {
-            includeCredentials: active.includes("customers"),
-            includePromotions: active.includes("promotions"),
-            includeCrossSelling: active.includes("cross-selling"),
-        };
+        const features = homeFeaturesFor(context.options.activeProcessors);
 
         // Section 0: Hero teaser (image + intro/features)
         const teaserBlock = cloned.sections[0]?.blocks[0];
@@ -401,6 +426,30 @@ class HomeProcessorImpl extends BaseCmsProcessor implements PostProcessor {
         }
 
         return cloned;
+    }
+
+    /**
+     * Rewrite the hero and reference text slots of an existing homepage (default language)
+     * with the current counts and sections. The page keeps its ID and category assignment;
+     * the translations processor rewrites the other languages from the same texts.
+     */
+    private async refreshHomeTexts(context: PostProcessorContext): Promise<string[]> {
+        const page = await loadCmsPage(context, this.pageFixture.name);
+        if (!page) return [];
+        const features = homeFeaturesFor(context.options.activeProcessors);
+        const payload = homeSlotUpdates(
+            page,
+            buildHomeSlotTexts(context.blueprint, features, null)
+        );
+        if (payload.length === 0) return [];
+
+        const result = await syncWithRetry(context, "update homepage texts", {
+            updateHomeTexts: { entity: "cms_slot", action: "upsert", payload },
+        });
+        if (!result.ok)
+            return [`Failed to update homepage texts: ${result.errorText ?? result.status}`];
+        logger.info(`    ✓ Updated homepage texts`, { cli: true });
+        return [];
     }
 
     /**

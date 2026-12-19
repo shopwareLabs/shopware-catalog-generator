@@ -28,6 +28,7 @@ export type {
     ProductPackaging,
     ProductProperty,
     ProductType,
+    ScaleRecipe,
     ReviewCount,
     SalePriceStyle,
     VariantColor,

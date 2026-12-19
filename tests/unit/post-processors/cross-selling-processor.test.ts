@@ -247,18 +247,19 @@ describe("CrossSellingProcessor", () => {
             const mockApi = createMockApiHelpers();
             mockApi.mockSearchResponse("product-stream", []);
             mockApi.mockSearchResponse("product-cross-selling", []);
-            mockApi.syncEntities = mock(async () => {
-                throw new Error("Sync failed");
-            });
+            mockApi.mockPostFailure("_action/sync", new Error("Sync failed"));
 
             const { context } = createTestContext({ blueprint, mockApi });
             const result = await CrossSellingProcessor.process(context);
 
             expect(result.errors.length).toBeGreaterThan(0);
-            expect(result.errors[0]).toContain("Failed for category");
+            expect(result.errors).toEqual([
+                "createStreams failed (rows 1-1 of 1): 500 - Sync failed",
+            ]);
+            expect(result.processed).toBe(0);
         });
 
-        test("handles multiple categories independently", async () => {
+        test("writes the streams of all categories, then all cross-selling entries", async () => {
             const blueprint = createTestBlueprint({
                 products: [
                     createTestProduct({
@@ -305,10 +306,12 @@ describe("CrossSellingProcessor", () => {
             expect(result.processed).toBe(5);
             expect(result.errors).toHaveLength(0);
 
-            // 2 categories x 2 sync calls each (stream + cross-selling) = 4 sync calls
-            // plus 1 search call for existing streams = 5 total calls
+            // One sync for both streams, one for the 5 cross-selling entries
             const syncCalls = mockApi.getCallsByEndpoint("_action/sync");
-            expect(syncCalls.length).toBe(4);
+            expect(syncCalls.map((c) => Object.keys(c.body ?? {}))).toEqual([
+                ["createStreams"],
+                ["createCrossSelling"],
+            ]);
         });
     });
 
@@ -430,8 +433,8 @@ describe("CrossSellingProcessor (characterization)", () => {
                 durationMs: 0,
             });
             const [streamSync, crossSync] = syncBodies(mockApi);
-            expect(Object.keys(streamSync ?? {})).toEqual(["create-stream-cat-a"]);
-            const streamOp = streamSync?.["create-stream-cat-a"];
+            expect(Object.keys(streamSync ?? {})).toEqual(["createStreams"]);
+            const streamOp = streamSync?.createStreams;
             expect(streamOp?.entity).toBe("product_stream");
             expect(streamOp?.action).toBe("upsert");
             expect(streamOp?.payload).toEqual([
@@ -452,7 +455,7 @@ describe("CrossSellingProcessor (characterization)", () => {
             const streamPayload = streamOp?.payload[0] as { id: string; filters: { id: string }[] };
             expect(streamPayload.filters[0]?.id).not.toBe(streamPayload.id);
 
-            const crossOp = crossSync?.["create-cross-selling-cat-a"];
+            const crossOp = crossSync?.createCrossSelling;
             expect(crossOp?.entity).toBe("product_cross_selling");
             expect(crossOp?.action).toBe("upsert");
             expect(crossOp?.payload).toEqual(
@@ -511,7 +514,7 @@ describe("CrossSellingProcessor (characterization)", () => {
 
             const bodies = syncBodies(mockApi);
             expect(bodies).toHaveLength(1);
-            const payload = bodies[0]?.["create-cross-selling-cat-a"]?.payload as Array<{
+            const payload = bodies[0]?.createCrossSelling?.payload as Array<{
                 productStreamId: string;
             }>;
             expect(payload.map((p) => p.productStreamId)).toEqual(["stream-x", "stream-x"]);
@@ -549,12 +552,13 @@ describe("CrossSellingProcessor (characterization)", () => {
             expect(syncBodies(mockApi)).toHaveLength(0);
         });
 
-        test("keeps going after a failing category and reports it", async () => {
+        test("leaves categories of a failed stream chunk out of the cross-selling sync", async () => {
             const mockApi = apiWithoutResults();
-            const sync = mockApi.syncEntities.bind(mockApi);
-            mockApi.syncEntities = async (operations) => {
-                if ("create-stream-cat-a" in operations) throw new Error("Sync failed");
-                return sync(operations);
+            const post = mockApi.post.bind(mockApi);
+            mockApi.post = async <T>(endpoint: string, body?: unknown): Promise<T> => {
+                const operations = (body ?? {}) as Record<string, unknown>;
+                if ("createStreams" in operations) throw new Error("Sync failed");
+                return post<T>(endpoint, body);
             };
             const { context } = createTestContext({
                 blueprint: blueprintWith(["cat-a", "cat-a", "cat-b", "cat-b", "cat-c"]),
@@ -565,16 +569,51 @@ describe("CrossSellingProcessor (characterization)", () => {
 
             expect(result).toEqual({
                 name: "cross-selling",
-                processed: 2,
+                processed: 0,
                 skipped: 1,
-                errors: ["Failed for category cat-a: Sync failed"],
+                errors: ["createStreams failed (rows 1-2 of 2): 500 - Sync failed"],
                 durationMs: 0,
             });
+            expect(syncBodies(mockApi).some((body) => "createCrossSelling" in body)).toBe(false);
+        });
+
+        test("pages through more than 500 existing streams", async () => {
+            const mockApi = apiWithoutResults();
+            const page = Array.from({ length: 500 }, (_, i) => ({
+                id: `s${i}`,
+                name: `cross-sell-x${i}`,
+            }));
+            mockApi.mockSearchResponse("product-stream", page);
+            const allStreams = [...page, { id: "stream-a", name: "cross-sell-cat-a" }];
+            const originalPost = mockApi.post.bind(mockApi);
+            mockApi.post = (async (endpoint: string, body?: unknown) => {
+                if (endpoint !== "search/product-stream") return originalPost(endpoint, body);
+                // Like Shopware: one page per request, an empty page after the last row
+                const { page: pageNumber = 1, limit = 250 } = (body ?? {}) as {
+                    page?: number;
+                    limit?: number;
+                };
+                const data = allStreams.slice((pageNumber - 1) * limit, pageNumber * limit);
+                return { data, total: data.length };
+            }) as typeof originalPost;
+            const { context } = createTestContext({
+                blueprint: blueprintWith(["cat-a", "cat-a"]),
+                mockApi,
+            });
+
+            await CrossSellingProcessor.process(context);
+
+            const bodies = syncBodies(mockApi);
+            expect(bodies.some((body) => "createStreams" in body)).toBe(false);
+            const payload = bodies[0]?.createCrossSelling?.payload as Array<{
+                productStreamId: string;
+            }>;
+            expect(payload.map((p) => p.productStreamId)).toEqual(["stream-a", "stream-a"]);
         });
 
         test("stringifies non-Error failures", async () => {
             const mockApi = apiWithoutResults();
-            mockApi.syncEntities = () => Promise.reject("plain");
+            mockApi.post = () => Promise.reject("plain");
             const { context } = createTestContext({
                 blueprint: blueprintWith(["cat-a", "cat-a"]),
                 mockApi,
@@ -582,9 +621,30 @@ describe("CrossSellingProcessor (characterization)", () => {
 
             const result = await CrossSellingProcessor.process(context);
 
-            expect(result.errors).toEqual(["Failed for category cat-a: plain"]);
+            expect(result.errors).toEqual(["createStreams failed (rows 1-1 of 1): 500 - plain"]);
             expect(result.processed).toBe(0);
             expect(result.skipped).toBe(0);
+        });
+
+        test("retries a sync that hits a deadlock", async () => {
+            const mockApi = apiWithoutResults();
+            const post = mockApi.post.bind(mockApi);
+            let failures = 1;
+            mockApi.post = async <T>(endpoint: string, body?: unknown): Promise<T> => {
+                if (failures-- > 0) {
+                    throw new Error("SQLSTATE[40001]: Serialization failure: 1213 Deadlock found");
+                }
+                return post<T>(endpoint, body);
+            };
+            const { context } = createTestContext({
+                blueprint: blueprintWith(["cat-a", "cat-a"]),
+                mockApi,
+            });
+
+            const result = await CrossSellingProcessor.process(context);
+
+            expect(result.errors).toEqual([]);
+            expect(result.processed).toBe(2);
         });
 
         test("treats failing lookups as nothing existing yet", async () => {

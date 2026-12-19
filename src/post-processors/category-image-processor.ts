@@ -7,7 +7,7 @@
 import type { PostProcessorContext } from "./index.js";
 
 import { searchAllByFilter } from "../shopware/api-helpers.js";
-import { apiPost, detectImageFormat, generateUUID, logger } from "../utils/index.js";
+import { apiPost, detectImageFormat, deterministicUUID, logger } from "../utils/index.js";
 import { uploadImageWithRetry } from "./image-utils.js";
 
 /**
@@ -17,7 +17,6 @@ import { uploadImageWithRetry } from "./image-utils.js";
 export class CategoryImageProcessor {
     private categoryMediaFolderId: string | null = null;
     private categoryMediaIds: Map<string, string> = new Map();
-    private mediaFileNameCache: Map<string, string> = new Map();
 
     /**
      * Get Category Media folder ID (cached)
@@ -102,89 +101,52 @@ export class CategoryImageProcessor {
     }
 
     /**
-     * Find existing media by filename
-     */
-    async findMediaByFileName(
-        context: PostProcessorContext,
-        fileName: string
-    ): Promise<string | null> {
-        const cached = this.mediaFileNameCache.get(fileName);
-        if (cached) {
-            return cached;
-        }
-
-        try {
-            interface MediaSearchResponse {
-                data?: Array<{ id: string }>;
-            }
-            const response = await apiPost(context, "search/media", {
-                filter: [{ type: "equals", field: "fileName", value: fileName }],
-                limit: 1,
-            });
-
-            if (response.ok) {
-                const data = (await response.json()) as MediaSearchResponse;
-                const media = data.data?.[0];
-                if (media) {
-                    this.mediaFileNameCache.set(fileName, media.id);
-                    return media.id;
-                }
-            }
-        } catch {
-            // On error, assume no existing media
-        }
-
-        return null;
-    }
-
-    /**
-     * Upload category banner image to Shopware
+     * Upload a category banner, or reuse it when Shopware already has the same image.
+     *
+     * The media ID comes from the category and a hash of the image, so an unchanged banner
+     * is found again (no writes) and a regenerated one (`image fix --type=category`) gets a
+     * new media. The replaced media is deleted when no other category uses it.
+     * Returns true when the banner was uploaded or relinked, false when it was reused.
      */
     async uploadCategoryImage(
         context: PostProcessorContext,
         categoryId: string,
         categoryName: string,
-        base64Data: string,
-        shouldCleanup: boolean
+        base64Data: string
     ): Promise<boolean> {
-        const existingCategoryMediaId = await this.getCategoryMediaId(context, categoryId);
-        if (existingCategoryMediaId && shouldCleanup) {
-            await this.clearCategoryImage(
-                context,
-                categoryId,
-                categoryName,
-                existingCategoryMediaId
-            );
-        }
-        if (existingCategoryMediaId && !shouldCleanup) {
-            logger.info(`      ✓ Reused existing banner for "${categoryName}"`, {
-                cli: true,
-            });
+        const contentHash = deterministicUUID(base64Data).slice(0, 8);
+        const mediaId = categoryBannerMediaId(categoryId, contentHash);
+        const currentMediaId = await this.getCategoryMediaId(context, categoryId);
+        const hasFile = await mediaHasFile(context, mediaId);
+        if (currentMediaId === mediaId && hasFile) {
+            logger.info(`      ⊘ Reused existing banner for "${categoryName}"`, { cli: true });
             return false;
         }
 
-        const fileName = `${categoryName.replace(/[^a-zA-Z0-9]/g, "-")}-banner`;
-        const existingFileMediaId = await this.findMediaByFileName(context, fileName);
-        const banner: BannerSource = { categoryId, categoryName, fileName, base64Data };
-        const mediaId =
-            existingFileMediaId ?? (await this.createAndUploadBannerMedia(context, banner));
-
+        if (!hasFile) {
+            const fileName = `${categoryName.replace(/[^a-zA-Z0-9]/g, "-")}-banner-${contentHash}`;
+            const banner: BannerSource = { categoryId, categoryName, fileName, base64Data };
+            await this.createAndUploadBannerMedia(context, mediaId, banner);
+        }
         await assignCategoryMedia(context, categoryId, mediaId);
+        this.categoryMediaIds.set(categoryId, mediaId);
+        if (currentMediaId && currentMediaId !== mediaId) {
+            await deleteReplacedBanner(context, currentMediaId);
+        }
 
-        const action = existingFileMediaId ? "Reused existing" : "Uploaded";
+        const action = hasFile ? "Relinked" : "Uploaded";
         logger.info(`      ✓ ${action} banner for "${categoryName}"`, { cli: true });
         return true;
     }
 
     /**
-     * Create a media entity for a category banner and upload the image data.
-     * Returns the new media ID.
+     * Create the media entity of a category banner and upload the image data
      */
     private async createAndUploadBannerMedia(
         context: PostProcessorContext,
+        mediaId: string,
         banner: BannerSource
-    ): Promise<string> {
-        const mediaId = generateUUID();
+    ): Promise<void> {
         const mediaFolderId = await this.getCategoryMediaFolderId(context);
 
         const createMediaResponse = await apiPost(context, "_action/sync", {
@@ -213,41 +175,6 @@ export class CategoryImageProcessor {
         }
 
         await uploadBannerFile(context, mediaId, banner);
-        return mediaId;
-    }
-
-    /**
-     * Remove existing category image before re-upload
-     */
-    async clearCategoryImage(
-        context: PostProcessorContext,
-        categoryId: string,
-        categoryName: string,
-        mediaId: string
-    ): Promise<void> {
-        if (!context.api) {
-            logger.info(`      ⊘ Category "${categoryName}": cleanup skipped (no API)`, {
-                cli: true,
-            });
-            return;
-        }
-
-        await context.api.syncEntities({
-            clearCategoryMedia: {
-                entity: "category",
-                action: "upsert",
-                payload: [{ id: categoryId, mediaId: null }],
-            },
-        });
-
-        try {
-            await context.api.deleteEntity("media", mediaId);
-        } catch {
-            // Media may still be in use elsewhere
-        }
-
-        this.categoryMediaIds.delete(categoryId);
-        logger.info(`      ✓ Cleared existing banner for "${categoryName}"`, { cli: true });
     }
 
     /**
@@ -367,4 +294,39 @@ async function assignCategoryMedia(
         error: errorText,
     });
     throw new Error(`Failed to update category with image: ${updateResponse.status}`);
+}
+
+/** Media ID of a category banner: one per category and image content */
+export function categoryBannerMediaId(categoryId: string, contentHash: string): string {
+    return deterministicUUID(`category-banner:${categoryId}:${contentHash}`);
+}
+
+/** The media exists and has an uploaded file */
+async function mediaHasFile(context: PostProcessorContext, mediaId: string): Promise<boolean> {
+    const response = await apiPost(context, "search/media", {
+        ids: [mediaId],
+        includes: { media: ["id", "fileName"] },
+    });
+    if (!response.ok) return false;
+    const data = (await response.json()) as { data?: Array<{ fileName?: string | null }> };
+    return Boolean(data.data?.[0]?.fileName);
+}
+
+/**
+ * Delete the banner media a category used before, unless another category still shows it
+ * (older runs reused banners across categories with the same name). Failures are ignored:
+ * the media may be in use elsewhere.
+ */
+async function deleteReplacedBanner(context: PostProcessorContext, mediaId: string): Promise<void> {
+    try {
+        const users = await context.api.searchEntities<{ id: string }>(
+            "category",
+            [{ type: "equals", field: "mediaId", value: mediaId }],
+            { includes: { category: ["id"] }, limit: 1 }
+        );
+        if (users.length > 0) return;
+        await context.api.deleteEntity("media", mediaId);
+    } catch {
+        // Media may still be in use elsewhere
+    }
 }

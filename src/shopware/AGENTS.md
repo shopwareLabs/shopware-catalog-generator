@@ -183,6 +183,21 @@ const hydrator = new DataHydrator();
 // Has methods from all above classes
 ```
 
+### Indexing after an import (indexing.ts)
+
+`reindexShop(api)` reads the indexer names from `GET _action/cache_info` (registry order) and
+runs each with `POST _action/indexing/{name}` `{ offset }` until `finish: true`. Send back the
+inner `response.offset.offset`: the controller wraps the posted value in `['offset' => value]`,
+and the whole object makes the indexer repeat its first batch forever. `runProcessors()` calls
+it after processor syncs sent `indexing-behavior: disable-indexing`
+(`api.setSyncIndexing(DISABLE_INDEXING)`, only `_action/sync` requests get the header).
+Measured on 6.6 with 30k products: 254 s, product.indexer 226 s of it.
+
+An iterate call that loses its connection (ECONNRESET, ECONNREFUSED) is sent again with the
+same offset for about a minute (2+4+8+16+32 s), which only repeats one batch. A restarted proxy
+(sw-dev recreates its Caddy container whenever a lane starts) otherwise ended a 100k reindex
+after 17 minutes. Long indexers log a line every `INDEXING_PROGRESS_EVERY` (1,000) batches.
+
 ### Storefront domain checks (storefront-check.ts)
 
 Pure functions used by the E2E verifier to confirm every SalesChannel domain answers with HTTP 200.

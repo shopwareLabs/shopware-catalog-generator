@@ -44,6 +44,7 @@ src/
 │   ├── hydrator.ts           # Create products/categories/SalesChannels
 │   ├── export.ts             # Export/sync existing data + getExistingPropertyGroups
 │   ├── storefront-check.ts   # Storefront domain checks (expects HTTP 200, injectable fetch)
+│   ├── indexing.ts           # reindexShop: every indexer synchronously after the processors
 │   ├── version.ts            # Shopware version + feature flag detection, supports(feature)
 │   ├── languages.ts          # SalesChannel languages, locale → translation file matching
 │   ├── translation-payload.ts # Sync payloads that write translations per language
@@ -62,7 +63,7 @@ src/
 │
 ├── cli/                      # CLI command modules (main.ts delegates here)
 │   ├── AGENTS.md             # CLI reference (all commands, flags, options)
-│   ├── blueprint.ts          # blueprint create, hydrate, translate, fix (thin wrappers)
+│   ├── blueprint.ts          # blueprint create, hydrate, translate, fix, scale (thin wrappers)
 │   ├── languages.ts          # --languages / TRANSLATION_LANGUAGES / interactive language prompt
 │   ├── generate.ts           # generate (full pipeline), process (thin wrappers)
 │   ├── image-fix.ts          # image fix - thin wrapper
@@ -82,6 +83,7 @@ src/
 │   ├── color-system.ts       # Colour system: shades in "Color", families in "Color family" (no AI)
 │   ├── property-synonyms.ts  # Merge property groups that name the same thing ("Outlet" / "Outlets")
 │   ├── price-display.ts      # One product per product box price line (list, regulation, From, ...)
+│   ├── scale.ts              # scaleCatalog: copy a hydrated seed to N products (load tests, no AI)
 │   └── hydrators/            # Specialized hydration modules
 │       ├── index.ts          # Re-exports all hydrators
 │       ├── category.ts       # Category names/descriptions via AI
@@ -105,6 +107,7 @@ src/
 │   │   ├── index.ts          # Re-exports all CMS processors
 │   │   ├── base-processor.ts # Abstract base class for CMS processors
 │   │   ├── home-processor.ts # Homepage layout (root category)
+│   │   ├── cms-page-loader.ts # loadCmsPage: one store CMS page with its slots (home, translations)
 │   │   ├── text-processor.ts # Text elements demo page
 │   │   ├── images-processor.ts # Image elements demo page
 │   │   ├── video-processor.ts # Video elements demo page
@@ -121,7 +124,8 @@ src/
 │   ├── image-processor.ts    # Multi-view product image generation
 │   ├── category-image-processor.ts # Category banner images
 │   ├── image-utils.ts        # Shared image utilities
-│   ├── processor-utils.ts    # errorMessage, syncWithRetry (transient sync errors like deadlocks)
+│   ├── shared-product-images.ts # Link source images to scale copies in bulk (imageSourceId)
+│   ├── processor-utils.ts    # errorMessage, syncWithRetry (deadlocks), syncInChunks (250 rows per sync)
 │   ├── manufacturer-processor.ts # Fictional manufacturer creation
 │   ├── promotion-processor.ts # Demo promotion codes (WELCOME10, SUMMER20, SAVE15, FREESHIP)
 │   ├── variant-processor.ts  # Variant product creation
@@ -185,7 +189,7 @@ src/
 │   ├── image-format.ts       # detectImageFormat (magic bytes → extension + mime type)
 │   ├── image-prompt.ts       # withFictionalBranding (no real trademarks in images)
 │   ├── generator-version.ts  # getGeneratorInfo (package.json version + git commit)
-│   ├── uuid.ts               # UUID generation, deterministicUUID(seed)
+│   ├── uuid.ts               # UUID generation, deterministicUUID(seed), productNumberFor (AI-XXXXXXXXXX)
 │   ├── seeded-random.ts      # Deterministic PRNG (stable reviews across runs)
 │   ├── arrays.ts             # Array utilities (randomPick, etc.)
 │   ├── shopware-request.ts   # Shopware API request helpers
@@ -196,6 +200,7 @@ src/
 │   ├── AGENTS.md             # Services documentation
 │   ├── blueprint-service.ts  # createBlueprint, hydrateBlueprint, fixBlueprint
 │   ├── generate-service.ts   # runGenerate (one pipeline for CLI, MCP, server), runProcessorsForSalesChannel
+│   ├── scale-service.ts      # scaleBlueprint: load-test catalog from a hydrated seed store (no AI)
 │   ├── image-fix-service.ts  # fixProductImages, fixCategoryImages, fixCmsImages, fixThemeImages
 │   ├── translation-service.ts # parseLanguageSelection, resolveTargetLocales, translateBlueprint
 │   ├── template-service.ts   # template.json: generation log, lane results, template metadata
@@ -232,7 +237,7 @@ src/
 │   └── tools/                # Tool definitions by category
 │       ├── index.ts          # Re-exports all tools
 │       ├── command-tool.ts   # registerCommandTool (specs from services/commands.ts)
-│       ├── blueprint.ts      # blueprint_create, blueprint_hydrate, blueprint_estimate, blueprint_translate, blueprint_fix, blueprint_inspire
+│       ├── blueprint.ts      # blueprint_create, blueprint_hydrate, blueprint_estimate, blueprint_translate, blueprint_fix, blueprint_inspire, blueprint_scale
 │       ├── generate.ts       # generate, process, list_processors
 │       ├── image-fix.ts      # image_fix (regenerate product/category/CMS/theme images)
 │       ├── template.ts       # template_metadata
@@ -560,7 +565,7 @@ interface PostProcessorOptions {
 | `images`           | Upload pre-generated product/category images     | none                                                                           |
 | `manufacturers`    | Fictional manufacturer creation                  | none                                                                           |
 | `promotions`       | Tiered pricing and promotion codes               | none                                                                           |
-| `reviews`          | Variable review counts (0-10 per product)        | none                                                                           |
+| `reviews`          | Long-tail review counts (half the products none) | none                                                                           |
 | `theme`            | Child theme with brand colors, logo, favicon     | none                                                                           |
 | `variants`         | Variant product creation                         | `manufacturers`                                                                |
 | `variant-images`   | Colour images and gallery per colour variant     | `variants`, `images`                                                           |
@@ -568,6 +573,15 @@ interface PostProcessorOptions {
 | `digital-product`  | Digital product with download                    | none                                                                           |
 | `media-product`    | Product with 3D models + videos (6.6+)           | none                                                                           |
 | `cms-testing`      | Testing category hierarchy                       | cms-\*, digital-product, media-product                                         |
+
+**Indexing:** while processors run, every `_action/sync` sends `indexing-behavior: disable-indexing`
+(a sync is ~3.5x faster without indexing in the request). `runProcessors()` then runs every
+indexer of the shop synchronously (`src/shopware/indexing.ts`), so the import is done and
+indexed when `generate` / `process` returns, without message queue workers. The reindex covers
+the whole shop (~4 min at 30k products on 6.6). A failed reindex is an `indexing` error result.
+
+**Bulk writes:** processors write many rows with `syncInChunks()` (250 rows per sync, deadlock
+retry), never one sync per product. Load existing rows for many IDs with `searchAllByEqualsAny()`.
 
 Processors run in parallel when possible, respecting dependencies:
 
@@ -1315,7 +1329,45 @@ bun run template metadata --name=music --e2e=e2e-results/<timestamp>
 
 # Full pipeline (creates blueprint, hydrates, and uploads if needed)
 bun run generate --name=music --description="Musical instruments and accessories for musicians of all levels"
+
+# Load test: copy a hydrated store to 10,000 products (no AI), then upload it
+bun run blueprint scale --name=loadtest --seed=electronics --products=10000
+bun run generate --name=loadtest
 ```
+
+### Blueprint Scale Options
+
+```bash
+bun run blueprint scale \
+  --name=NAME              # Required: name of the new SalesChannel
+  --seed=NAME              # Required: hydrated store to copy (cache, else published template)
+  --products=N             # Required: number of products
+  --slice-size=N           # Products per upload slice (default 10000, whole copies of the seed)
+  --force                  # Replace an existing hydrated blueprint of the new store
+```
+
+Builds a large catalog for load tests without AI. The seed products are copied as often as
+needed into the seed's category tree (used once, so the navigation keeps the seed's size and
+listings get deeper). Later copies get a model code ("{seed name} KV-4821") and a seeded price
+spread. IDs are deterministic. Only the first copy has images; the other copies
+share them (`metadata.imageSourceId`), so the cache and Shopware media stay at seed size.
+Later copies keep their seed's reviews only in a seeded long tail (`COPY_REVIEW_SHARE`, 10%).
+The `images` processor links the shared media in bulk. See `src/blueprint/scale.ts`.
+
+The cache holds only copy 0 and a recipe (`blueprint.scale`: total, slice size, seed product
+IDs), so it stays at seed size for any product count. `generate` and `process` build the
+catalog slice by slice in memory (`catalogSlice`): upload a slice, run the per-product
+processors on it (`perProduct`: images, manufacturers, variants, variant-images, reviews,
+cross-selling), next slice. Slice 0 also runs the store-level processors (CMS, theme,
+customers, ...). The shop is indexed once at the end. The homepage counts the whole catalog
+(`catalogProductCount`), cleanup deletes the IDs of every slice (`catalogProductIds`).
+Translations of copies are not written (load tests run in English).
+
+**Resume:** a crashed run continues with `--from-slice=N` (1-based, the N of the log line
+"Slice N/25") on `generate` or `process`. Slices before N are neither uploaded nor processed,
+and the store-level processors are skipped (they ran with slice 1). `generate` still syncs the
+SalesChannel, categories and property groups (idempotent, seed-sized, and they map the IDs every
+slice needs), then uploads from slice N on. The shop is indexed once at the end.
 
 ### Blueprint Inspire Options
 
@@ -1441,6 +1493,8 @@ bun run generate \
   --description=TEXT       # Description (default: "{name} webshop")
   --languages=LIST         # Translate before upload: "de-DE,fr-FR", "all" or "none"
                            # (default: TRANSLATION_LANGUAGES, else ask in a terminal)
+  --skip-reindex           # Leave the shop unindexed after the post-processors
+  --from-slice=N           # Scaled catalog: resume at slice N (1-based, see Blueprint Scale)
 ```
 
 ### Translate Options
@@ -1463,7 +1517,15 @@ bun run process \
   --name=NAME              # Required: SalesChannel name
   --only=PROCESSORS        # Run specific processors (images,manufacturers,reviews,variants,customers)
   --dry-run                # Preview without making changes
+  --skip-reindex           # Leave the shop unindexed (chained runs, large catalogs)
+  --from-slice=N           # Scaled catalog: per-product processors from slice N on (1-based)
 ```
+
+`--skip-reindex` (generate and process) skips the shop reindex at the end of `runProcessors()`.
+The storefront is incomplete (listings, streams, SEO URLs) until `bin/console dal:refresh:index`
+runs. `test-e2e.sh` passes it to every step and indexes once at the end: inside a sw-dev lane
+with `dal:refresh:index --use-queue` and `E2E_REINDEX_WORKERS` workers (default 6), without a
+lane over the API in the last `process` step.
 
 ### Image Fix Options
 
@@ -1510,6 +1572,8 @@ are the processor names (`cms-home`, `customers`, ...). Unknown names fail with 
 ./test-e2e.sh --cleanup=music             # Only cleanup specific SalesChannel
 ./test-e2e.sh --sw-dev=67 --reuse=music --skip-hydrate  # Run against a local sw-dev lane
 ./test-e2e.sh --reuse=music --languages=none  # Skip the translation step (default: de-DE)
+./test-e2e.sh --reuse=music --skip-hydrate --skip-processors  # Upload only, no phase 4 (generate runs every processor)
+E2E_GENERATE_ARGS="--from-slice=6" ./test-e2e.sh --sw-dev=66 --reuse=loadtest --skip-hydrate --skip-processors  # Resume a scaled upload
 ./test-e2e.sh --sw-dev=67 --template=fashion  # Upload a published template, no AI key needed
 bun run test:verify --name=music          # Verify Shopware data
 ```
@@ -1616,29 +1680,30 @@ Instead of grepping the codebase to discover commands, Cursor auto-discovers too
 
 ### Available Tools
 
-| Tool                     | Description                                            |
-| ------------------------ | ------------------------------------------------------ |
-| `blueprint_inspire`      | Crawl a real store URL and save inspiration.json       |
-| `blueprint_create`       | Generate blueprint.json (no AI)                        |
-| `blueprint_hydrate`      | Fill blueprint with AI content (supports `only` modes) |
-| `blueprint_estimate`     | Forecast AI tokens, images and USD cost (no AI calls)  |
-| `blueprint_translate`    | Translate the hydrated catalog into other locales      |
-| `blueprint_fix`          | Fix placeholder names                                  |
-| `image_fix`              | Regenerate images (product/category/cms/theme by type) |
-| `template_metadata`      | Write template.json (models, languages, tested lanes)  |
-| `generate`               | Full pipeline: create + hydrate + upload               |
-| `process`                | Run post-processors                                    |
-| `cache_list`             | List cached SalesChannels                              |
-| `cache_clear`            | Clear cache to trash                                   |
-| `cache_trash`            | List trash contents                                    |
-| `cache_restore`          | Restore from trash                                     |
-| `cache_empty_trash`      | Permanently delete trash                               |
-| `list_saleschannels`     | List available SalesChannels                           |
-| `cleanup`                | Delete SalesChannel data                               |
-| `cleanup_media`          | Delete orphaned media                                  |
-| `cleanup_unused_props`   | Delete unused property groups                          |
-| `cleanup_unused_options` | Delete unused property options                         |
-| `list_processors`        | List available post-processors                         |
+| Tool                     | Description                                             |
+| ------------------------ | ------------------------------------------------------- |
+| `blueprint_inspire`      | Crawl a real store URL and save inspiration.json        |
+| `blueprint_create`       | Generate blueprint.json (no AI)                         |
+| `blueprint_hydrate`      | Fill blueprint with AI content (supports `only` modes)  |
+| `blueprint_estimate`     | Forecast AI tokens, images and USD cost (no AI calls)   |
+| `blueprint_translate`    | Translate the hydrated catalog into other locales       |
+| `blueprint_fix`          | Fix placeholder names                                   |
+| `blueprint_scale`        | Copy a hydrated store to N products (load tests, no AI) |
+| `image_fix`              | Regenerate images (product/category/cms/theme by type)  |
+| `template_metadata`      | Write template.json (models, languages, tested lanes)   |
+| `generate`               | Full pipeline: create + hydrate + upload                |
+| `process`                | Run post-processors                                     |
+| `cache_list`             | List cached SalesChannels                               |
+| `cache_clear`            | Clear cache to trash                                    |
+| `cache_trash`            | List trash contents                                     |
+| `cache_restore`          | Restore from trash                                      |
+| `cache_empty_trash`      | Permanently delete trash                                |
+| `list_saleschannels`     | List available SalesChannels                            |
+| `cleanup`                | Delete SalesChannel data                                |
+| `cleanup_media`          | Delete orphaned media                                   |
+| `cleanup_unused_props`   | Delete unused property groups                           |
+| `cleanup_unused_options` | Delete unused property options                          |
+| `list_processors`        | List available post-processors                          |
 
 ### Testing the MCP Server
 

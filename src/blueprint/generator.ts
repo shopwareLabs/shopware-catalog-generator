@@ -61,7 +61,7 @@ function calculateEanCheckDigit(digits: string): string {
 /**
  * Generate a fake EAN-13 barcode deterministically from a seed string
  */
-function generateEan13(seed: string): string {
+export function generateEan13(seed: string): string {
     const digits = generateNumericHash(seed + "-ean", 12);
     return digits + calculateEanCheckDigit(digits);
 }
@@ -285,21 +285,23 @@ export class BlueprintGenerator {
         const imageCount = randomPick([1, 2, 3]) as 1 | 2 | 3;
         const hasSalesPrice = Math.random() < this.config.salePercentage;
 
-        // Review count distribution: 0 (17%), 1-2 (28%), 3-5 (33%), 8-10 (22%)
+        // Long tail like a real store: 0 (50%), 1-2 (25%), 3-5 (15%), 8-10 (10%)
         const reviewCountOptions: ReviewCount[] = [
-            ...Array(17).fill(0),
-            ...Array(14).fill(1),
-            ...Array(14).fill(2),
-            ...Array(11).fill(3),
-            ...Array(11).fill(5),
-            ...Array(11).fill(8),
-            ...Array(11).fill(10),
+            ...Array(50).fill(0),
+            ...Array(13).fill(1),
+            ...Array(12).fill(2),
+            ...Array(8).fill(3),
+            ...Array(7).fill(5),
+            ...Array(5).fill(8),
+            ...Array(5).fill(10),
         ] as ReviewCount[];
         const reviewCount = randomPick(reviewCountOptions);
 
-        // Generate image description placeholders
-        const imageViews: ImageView[] = ["front", "lifestyle", "detail", "side", "packaging"];
-        const selectedViews = shuffle(imageViews).slice(0, imageCount);
+        // Image placeholders: the front view is always first (the cover, like a packshot in
+        // a real shop), the other views are picked at random
+        const otherViews: ImageView[] = ["lifestyle", "detail", "side", "packaging"];
+        const orderedViews: ImageView[] = ["front", ...shuffle(otherViews)];
+        const selectedViews = orderedViews.slice(0, imageCount);
         const imageDescriptions = selectedViews.map((view) => ({
             view,
             prompt: "", // Filled during hydration

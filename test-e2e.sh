@@ -13,6 +13,7 @@
 #   ./test-e2e.sh --reuse=<name>                                     # Reuse existing blueprint, run hydrate → upload → verify
 #   ./test-e2e.sh --reuse=<name> --skip-hydrate                      # Skip AI, just upload → verify
 #   ./test-e2e.sh --reuse=<name> --skip-upload                       # Just verify existing data
+#   ./test-e2e.sh --reuse=<name> --skip-hydrate --skip-processors    # Upload (generate runs every processor), no phase 4
 #   ./test-e2e.sh --cleanup=<name>                                   # Only cleanup specific SalesChannel
 #   ./test-e2e.sh --sw-dev=67 --reuse=<name> --skip-hydrate          # Run against a local sw-dev lane
 #   ./test-e2e.sh --reuse=<name> --languages=none                    # English only (default: de-DE)
@@ -26,6 +27,8 @@
 # - E2E_LANGUAGES   translation locales for the hydrate phase (default de-DE, "none" to skip);
 #                   --languages=... overrides it. Unchanged texts are reused, so reruns are cheap.
 # - E2E_RESULT_DIR  if set, writes steps.tsv (step, status) and verify.json there
+# - E2E_GENERATE_ARGS extra arguments for the upload step's `generate`, split on spaces
+#                   (e.g. "--from-slice=6" to resume a scaled catalog)
 #
 # --sw-dev=<lane> targets a local sw-dev lane (see `sw-dev list`) instead of .env:
 # - SW_ENV_URL is set to the lane's APP_URL
@@ -73,6 +76,7 @@ done
 SKIP_HYDRATE=false
 SKIP_UPLOAD=false
 SKIP_VERIFY=false
+SKIP_PROCESSORS=false
 CLEANUP_ONLY=""
 REUSE_NAME=""
 INSPIRE_URL=""
@@ -93,6 +97,9 @@ for arg in "$@"; do
             ;;
         --skip-verify)
             SKIP_VERIFY=true
+            ;;
+        --skip-processors)
+            SKIP_PROCESSORS=true
             ;;
         --cleanup=*)
             CLEANUP_ONLY="${arg#*=}"
@@ -161,7 +168,7 @@ run_step() {
 # Template mode: generate must use the downloaded template, never generate from scratch
 upload_template() {
     local log="$CACHE_DIR/generate.log"
-    bun run generate --name="$TEST_SALESCHANNEL" 2>&1 | tee "$log"
+    bun run generate --name="$TEST_SALESCHANNEL" --skip-reindex 2>&1 | tee "$log"
     [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
     if ! grep -q "Using pre-generated template" "$log"; then
         echo "ERROR: generate did not use the template \"$TEST_SALESCHANNEL\""
@@ -177,6 +184,37 @@ TEMP_INTEGRATION_SECRET=""
 sw_dev_exec() {
     # sw-dev prints ANSI resets; strip escape codes and carriage returns
     "$SW_DEV_BIN" lane exec "$SW_DEV_LANE" "$@" 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g' | tr -d '\r'
+}
+
+# Index the lane once after all steps (they run with --skip-reindex). Inside the lane the
+# indexer batches go through the queue to several workers. One synchronous run (CLI or
+# Admin API) managed ~95 rows/s on lane 66 at 100k products.
+REINDEX_WORKERS="${E2E_REINDEX_WORKERS:-6}"
+reindex_in_lane() {
+    local script output
+    script=$(cat <<SCRIPT
+count() { php bin/console messenger:stats "\$1" 2>/dev/null | awk -v t="\$1" '\$1 == t { print \$2 }'; }
+failed_before=\$(count failed)
+started=\$(date +%s)
+php bin/console dal:refresh:index --use-queue --no-progress >/dev/null || exit 1
+echo "Queued \$(count async) indexing messages, $REINDEX_WORKERS workers"
+pids=""
+for i in \$(seq 1 $REINDEX_WORKERS); do
+    php -d memory_limit=1G bin/console messenger:consume async --time-limit=7200 -q >/dev/null 2>&1 &
+    pids="\$pids \$!"
+done
+while [ "\$(count async)" -gt 0 ]; do sleep 10; done
+kill \$pids 2>/dev/null
+wait
+echo "Indexed in \$(( \$(date +%s) - started ))s"
+failed_after=\$(count failed)
+[ "\$failed_after" -le "\$failed_before" ] || { echo "ERROR: \$(( failed_after - failed_before )) indexing messages failed"; exit 1; }
+echo "REINDEX_OK"
+SCRIPT
+)
+    output=$(sw_dev_exec sh -c "$script")
+    echo "$output" | grep -v "^>>>>\|^$"
+    echo "$output" | grep -q "REINDEX_OK"
 }
 
 fetch_temp_integration_token() {
@@ -341,7 +379,7 @@ echo "=== E2E Test: $TEST_SALESCHANNEL ==="
 echo "Target: $SW_URL"
 echo "Description: $TEST_DESCRIPTION"
 [ -n "$INSPIRE_URL" ] && echo "Inspire URL: $INSPIRE_URL"
-echo "Phases: create=$([[ $SKIP_CREATE == true ]] && echo skip || echo run) | inspire=$([[ -z $INSPIRE_URL ]] && echo skip || echo run) | hydrate=$([[ $SKIP_HYDRATE == true ]] && echo skip || echo run) | upload=$([[ $SKIP_UPLOAD == true ]] && echo skip || echo run) | verify=$([[ $SKIP_VERIFY == true ]] && echo skip || echo run)"
+echo "Phases: create=$([[ $SKIP_CREATE == true ]] && echo skip || echo run) | inspire=$([[ -z $INSPIRE_URL ]] && echo skip || echo run) | hydrate=$([[ $SKIP_HYDRATE == true ]] && echo skip || echo run) | upload=$([[ $SKIP_UPLOAD == true ]] && echo skip || echo run) | processors=$([[ $SKIP_UPLOAD == true || $SKIP_PROCESSORS == true ]] && echo skip || echo run) | verify=$([[ $SKIP_VERIFY == true ]] && echo skip || echo run)"
 echo ""
 
 # Function to cleanup on exit
@@ -486,13 +524,14 @@ elif [ ! -f "$CACHE_ROOT/sales-channels/$TEST_SALESCHANNEL/hydrated-blueprint.js
     echo "[3/5] Skipping upload (no hydrated blueprint)"
 else
     echo "[3/5] Uploading to Shopware..."
-    run_step upload bun run generate --name="$TEST_SALESCHANNEL"
+    # shellcheck disable=SC2086 # E2E_GENERATE_ARGS is a space-separated argument list
+    run_step upload bun run generate --name="$TEST_SALESCHANNEL" --skip-reindex $E2E_GENERATE_ARGS
     echo "✓ Uploaded to Shopware"
 fi
 echo ""
 
 # Phase 4: Run post-processors
-if [ "$SKIP_UPLOAD" = true ]; then
+if [ "$SKIP_UPLOAD" = true ] || [ "$SKIP_PROCESSORS" = true ]; then
     echo "[4/5] Skipping post-processors"
 elif [ ! -f "$CACHE_ROOT/sales-channels/$TEST_SALESCHANNEL/hydrated-blueprint.json" ]; then
     echo "[4/5] Skipping post-processors (no hydrated blueprint)"
@@ -512,10 +551,15 @@ else
         "theme"
         "translations"
     )
+    # Each process call would reindex the whole shop (~5 min at 10k products). Only the last
+    # step reindexes over the API; on a sw-dev lane none does, the lane indexes afterwards.
+    LAST_STEP="${PROCESSOR_STEPS[${#PROCESSOR_STEPS[@]}-1]}"
     FAILED_PROCESSORS=()
     for processors in "${PROCESSOR_STEPS[@]}"; do
         echo "  Running $processors..."
-        if bun run process --name="$TEST_SALESCHANNEL" --only="$processors"; then
+        REINDEX_ARGS=(--skip-reindex)
+        [ -z "$SW_DEV_LANE" ] && [ "$processors" = "$LAST_STEP" ] && REINDEX_ARGS=()
+        if bun run process --name="$TEST_SALESCHANNEL" --only="$processors" "${REINDEX_ARGS[@]}"; then
             record_step "process:$processors" pass
             continue
         fi
@@ -528,6 +572,13 @@ else
         exit 1
     fi
     echo "✓ Post-processors complete"
+fi
+
+# Steps ran with --skip-reindex; index once (inside the lane, or over the API without one)
+if [ "$SKIP_UPLOAD" != true ] && [ -n "$SW_DEV_LANE" ]; then
+    echo "Indexing sw-dev lane '$SW_DEV_LANE' (dal:refresh:index, $REINDEX_WORKERS queue workers)..."
+    run_step reindex reindex_in_lane
+    echo "✓ Indexed"
 fi
 echo ""
 

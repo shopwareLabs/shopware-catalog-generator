@@ -20,6 +20,7 @@ import type { SearchResult } from "../../src/shopware/api-types.js";
 import type { StorefrontDomainCheck } from "../../src/shopware/index.js";
 import type { FeatureCheckContext, FeatureCheckResult } from "./checks/index.js";
 
+import { catalogProductCount } from "../../src/blueprint/scale.js";
 import { createCacheFromEnv } from "../../src/cache.js";
 import {
     collectDomainUrls,
@@ -31,6 +32,7 @@ import {
 } from "../../src/shopware/index.js";
 import { countCategories, isPlaceholder } from "../../src/utils/index.js";
 import { FEATURE_CHECKS, formatFeatureCheck, runFeatureChecks } from "./checks/index.js";
+import { visibleIn } from "./checks/types.js";
 
 /**
  * Typed search helper for E2E tests.
@@ -47,6 +49,36 @@ async function search<T>(
         data: response.data ?? [],
         total: response.total ?? 0,
     };
+}
+
+const PAGE_SIZE = 500;
+
+/**
+ * Runs `onPage` for every page of a search and returns the number of rows. One page is
+ * not enough for load-test catalogs, and rows are not kept, so 100k+ products fit in memory.
+ * Sorted by ID, so pages do not overlap.
+ */
+async function forEachPage<T>(
+    client: AdminApiClient,
+    operation: string,
+    body: Record<string, unknown>,
+    onPage: (rows: T[]) => void
+): Promise<number> {
+    let page = 0;
+    let count = 0;
+    let rows: T[];
+    do {
+        page++;
+        ({ data: rows } = await search<T>(client, operation, {
+            sort: [{ field: "id", order: "ASC" }],
+            ...body,
+            limit: PAGE_SIZE,
+            page,
+        }));
+        onPage(rows);
+        count += rows.length;
+    } while (rows.length === PAGE_SIZE);
+    return count;
 }
 
 interface ProductFieldCounts {
@@ -185,11 +217,10 @@ async function verifyGeneration(
     // Verify categories
     console.log(`Verifying categories...`);
     try {
-        const categoryResponse = await search<Schemas["Category"]>(
+        result.categories.count = await forEachPage<Schemas["Category"]>(
             client,
             "searchCategory post /search/category",
             {
-                limit: 500,
                 filter: [
                     {
                         type: "contains",
@@ -197,18 +228,13 @@ async function verifyGeneration(
                         value: salesChannel.navigationCategoryId,
                     },
                 ],
+            },
+            (rows) => {
+                const names = rows.map((cat) => cat.name ?? "");
+                result.categories.placeholders.push(...names.filter(isPlaceholder));
             }
         );
-
-        result.categories.count = categoryResponse.total;
         console.log(`  Found ${result.categories.count} categories under root`);
-
-        for (const cat of categoryResponse.data) {
-            const name = cat.name ?? "";
-            if (isPlaceholder(name)) {
-                result.categories.placeholders.push(name);
-            }
-        }
 
         if (result.categories.count < result.categories.expected) {
             result.errors.push(
@@ -238,30 +264,16 @@ async function verifyGeneration(
     // Verify products
     console.log(`Verifying products...`);
     try {
-        const productResponse = await search<Schemas["Product"]>(
+        result.products.count = await forEachPage<Schemas["Product"]>(
             client,
             "searchProduct post /search/product",
-            {
-                limit: 500,
-                filter: [
-                    {
-                        type: "equals",
-                        field: "visibilities.salesChannelId",
-                        value: salesChannel.id,
-                    },
-                ],
+            { filter: [visibleIn(salesChannel.id)] },
+            (rows) => {
+                const names = rows.map((prod) => prod.name ?? "");
+                result.products.placeholders.push(...names.filter(isPlaceholder));
             }
         );
-
-        result.products.count = productResponse.total;
         console.log(`  Found ${result.products.count} products in SalesChannel`);
-
-        for (const prod of productResponse.data) {
-            const name = prod.name ?? "";
-            if (isPlaceholder(name)) {
-                result.products.placeholders.push(name);
-            }
-        }
 
         if (result.products.count < result.products.expected) {
             result.errors.push(
@@ -301,36 +313,25 @@ async function verifyGeneration(
             metaTitle?: string;
         }
 
-        const fieldsResponse = await search<ProductFieldsRow>(
+        const counts = result.productFields;
+        const fieldsTotal = await forEachPage<ProductFieldsRow>(
             client,
             "searchProduct post /search/product",
-            {
-                limit: 500,
-                filter: [
-                    {
-                        type: "equals",
-                        field: "visibilities.salesChannelId",
-                        value: salesChannel.id,
-                    },
-                ],
-                associations: {
-                    prices: {},
-                },
+            { filter: [visibleIn(salesChannel.id)], associations: { prices: {} } },
+            (rows) => {
+                for (const p of rows) {
+                    const priceEntry = p.price?.[0];
+                    if (priceEntry?.listPrice) counts.withListPrice++;
+                    if (p.prices && p.prices.length > 1) counts.withTieredPricing++;
+                    if (p.markAsTopseller) counts.withTopseller++;
+                    if (p.shippingFree) counts.withShippingFree++;
+                    if (p.deliveryTimeId) counts.withDeliveryTime++;
+                    if (p.weight && p.weight > 0) counts.withWeight++;
+                    if (p.ean) counts.withEan++;
+                    if (p.metaTitle) counts.withMetaTitle++;
+                }
             }
         );
-
-        const counts = result.productFields;
-        for (const p of fieldsResponse.data) {
-            const priceEntry = p.price?.[0];
-            if (priceEntry?.listPrice) counts.withListPrice++;
-            if (p.prices && p.prices.length > 1) counts.withTieredPricing++;
-            if (p.markAsTopseller) counts.withTopseller++;
-            if (p.shippingFree) counts.withShippingFree++;
-            if (p.deliveryTimeId) counts.withDeliveryTime++;
-            if (p.weight && p.weight > 0) counts.withWeight++;
-            if (p.ean) counts.withEan++;
-            if (p.metaTitle) counts.withMetaTitle++;
-        }
 
         console.log(
             `  Sale prices: ${counts.withListPrice}, Topseller: ${counts.withTopseller}, ShippingFree: ${counts.withShippingFree}, TieredPricing: ${counts.withTieredPricing}`
@@ -350,7 +351,7 @@ async function verifyGeneration(
                 result.errors.push(`Expected all products to have ${field}, found 0`);
                 console.log(`  ✗ No products with ${field}`);
             } else {
-                console.log(`  ✓ ${field}: ${count}/${fieldsResponse.total}`);
+                console.log(`  ✓ ${field}: ${count}/${fieldsTotal}`);
             }
         }
 
@@ -376,7 +377,7 @@ async function verifyGeneration(
                 `  ⚠ No products with deliveryTime (Shopware may have no delivery_time entities)`
             );
         } else {
-            console.log(`  ✓ deliveryTime: ${counts.withDeliveryTime}/${fieldsResponse.total}`);
+            console.log(`  ✓ deliveryTime: ${counts.withDeliveryTime}/${fieldsTotal}`);
         }
     } catch (error) {
         console.log(
@@ -390,13 +391,12 @@ async function verifyGeneration(
     // Verify manufacturers
     console.log(`Verifying manufacturers...`);
     try {
-        const manufacturerResponse = await search<Schemas["ProductManufacturer"]>(
+        result.manufacturers.count = await forEachPage<Schemas["ProductManufacturer"]>(
             client,
             "searchProductManufacturer post /search/product-manufacturer",
-            { limit: 500 }
+            {},
+            () => {}
         );
-
-        result.manufacturers.count = manufacturerResponse.total;
         console.log(`  ✓ Manufacturers: ${result.manufacturers.count}`);
     } catch (error) {
         console.log(
@@ -407,22 +407,19 @@ async function verifyGeneration(
     // Verify property groups
     console.log(`Verifying property groups...`);
     try {
-        const propertyResponse = await search<Schemas["PropertyGroup"]>(
+        const colorGroups: Array<Schemas["PropertyGroup"]> = [];
+        result.propertyGroups.count = await forEachPage<Schemas["PropertyGroup"]>(
             client,
             "searchPropertyGroup post /search/property-group",
-            {
-                limit: 500,
-                associations: { options: {} },
+            { associations: { options: {} } },
+            (rows) => {
+                colorGroups.push(...rows.filter((g) => (g.name ?? "").toLowerCase() === "color"));
             }
         );
-
-        result.propertyGroups.count = propertyResponse.total;
         console.log(`  ✓ Property groups: ${result.propertyGroups.count}`);
 
         // Verify Color property group
-        const colorGroup = propertyResponse.data.find(
-            (g) => (g.name ?? "").toLowerCase() === "color"
-        );
+        const colorGroup = colorGroups[0];
         if (colorGroup) {
             if (colorGroup.displayType !== "color") {
                 result.errors.push(
@@ -469,25 +466,17 @@ async function verifyGeneration(
         }
 
         // Check products with properties
-        const productsWithPropsResponse = await search<Schemas["Product"]>(
+        let productsWithProps = 0;
+        await forEachPage<Schemas["Product"]>(
             client,
             "searchProduct post /search/product",
-            {
-                limit: 500,
-                filter: [
-                    {
-                        type: "equals",
-                        field: "visibilities.salesChannelId",
-                        value: salesChannel.id,
-                    },
-                ],
-                associations: { properties: {} },
+            { filter: [visibleIn(salesChannel.id)], associations: { properties: {} } },
+            (rows) => {
+                productsWithProps += rows.filter(
+                    (p) => p.properties && p.properties.length > 0
+                ).length;
             }
         );
-
-        const productsWithProps = productsWithPropsResponse.data.filter(
-            (p) => p.properties && p.properties.length > 0
-        ).length;
         result.propertyGroups.productsWithProperties = productsWithProps;
         console.log(`  ✓ Products with properties: ${productsWithProps}/${result.products.count}`);
     } catch (error) {
@@ -499,26 +488,17 @@ async function verifyGeneration(
     // Verify product images
     console.log(`Verifying images...`);
     try {
-        const productsWithMediaResponse = await search<Schemas["Product"]>(
+        let productsWithImages = 0;
+        const totalProducts = await forEachPage<Schemas["Product"]>(
             client,
             "searchProduct post /search/product",
-            {
-                limit: 500,
-                filter: [
-                    {
-                        type: "equals",
-                        field: "visibilities.salesChannelId",
-                        value: salesChannel.id,
-                    },
-                ],
-                associations: { media: {} },
+            { filter: [visibleIn(salesChannel.id)], associations: { media: {} } },
+            (rows) => {
+                productsWithImages += rows.filter(
+                    (p) => (p.media && p.media.length > 0) || p.coverId
+                ).length;
             }
         );
-
-        const totalProducts = productsWithMediaResponse.total;
-        const productsWithImages = productsWithMediaResponse.data.filter(
-            (p) => (p.media && p.media.length > 0) || p.coverId
-        ).length;
 
         result.images.totalProducts = totalProducts;
         result.images.productsWithImages = productsWithImages;
@@ -999,7 +979,8 @@ async function main(): Promise<void> {
     if (blueprint) {
         expected = {
             categories: countCategories(blueprint.categories),
-            products: blueprint.products.length,
+            // A scaled blueprint saves copy 0 only; the catalog total is in the recipe
+            products: catalogProductCount(blueprint),
         };
         console.log(
             `Loaded blueprint: ${expected.products} products, ${expected.categories} categories`

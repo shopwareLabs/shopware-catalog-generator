@@ -79,3 +79,11 @@ export {
     VariantSettingsError,
 } from "./variant-settings.js";
 export type { RepickInput, VariantSettingOverrides } from "./variant-settings.js";
+export {
+    catalogProductCount,
+    catalogProductIds,
+    catalogSlice,
+    catalogSliceCount,
+    fromSliceError,
+    scaleCatalog,
+} from "./scale.js";

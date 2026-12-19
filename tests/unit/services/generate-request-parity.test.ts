@@ -161,6 +161,7 @@ const CASES: SurfaceCase[] = [
             "--products=12",
             "--dry-run",
             "--no-template",
+            "--skip-reindex",
             "--languages=de-DE,fr-FR",
             "--variant-colors=6",
             "--variant-options=2",
@@ -173,6 +174,7 @@ const CASES: SurfaceCase[] = [
             products: 12,
             dryRun: true,
             noTemplate: true,
+            skipReindex: true,
             languages: "de-DE,fr-FR",
             variantColors: 6,
             variantOptions: 2,
@@ -185,12 +187,19 @@ const CASES: SurfaceCase[] = [
             products: 12,
             dryRun: true,
             noTemplate: true,
+            skipReindex: true,
             languages: "de-DE,fr-FR",
             variantColors: 6,
             variantOptions: 2,
             maxVariants: 30,
             variantShare: 0.5,
         },
+    },
+    {
+        label: "resume at a slice",
+        cli: ["--name=garden", "--from-slice=6"],
+        mcp: { name: "garden", fromSlice: 6 },
+        server: { name: "garden", fromSlice: 6 },
     },
     {
         label: "languages none",
@@ -232,6 +241,14 @@ describe("generate parity: CLI, MCP and server", () => {
             expect(shared(server.calls[0])).toEqual(shared(cli[0]));
         });
     }
+
+    test("passes fromSlice on and defaults it to 1", async () => {
+        const resumed = await viaCli(["--name=garden", "--from-slice=6"]);
+        const defaults = await viaCli(["--name=garden"]);
+
+        expect(resumed[0]?.options.fromSlice).toBe(6);
+        expect(defaults[0]?.options.fromSlice).toBe(1);
+    });
 
     test("TRANSLATION_LANGUAGES is the default on every surface", async () => {
         process.env.TRANSLATION_LANGUAGES = "de-DE";
