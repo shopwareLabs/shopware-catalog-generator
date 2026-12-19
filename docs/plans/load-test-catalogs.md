@@ -513,6 +513,9 @@ Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices
       (proxy timeout); search "pro" took 77 s ("11115 products found"). The listing filter
       aggregations run over all products in MySQL (`shipping-free-filter` alone >11 s, plus
       manufacturer, price, rating and property filters). Next: the same catalog with OpenSearch.
+      Two days later, with warm caches (curl, the browser MCP could not connect): homepage 200 in
+      0.03 s, also with an unknown query parameter (0.19 s, the listing route cache), and a search
+      with no hits 0.14 s, but an uncached search with hits ("usb") still took 50.7 s.
     - **Verify did not finish at first** (stopped after 40 min in "Verifying products"). Measured
       on the indexed store with the Admin API: `search/product` with the visibility filter and
       `sort: id` (what `forEachPage` sent) took 20-23 s per page for full entities and 25-30 s
