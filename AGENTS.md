@@ -578,7 +578,9 @@ interface PostProcessorOptions {
 (product upload 57 → 616 inserted products/s on lane 66). `runProcessors()` then runs every
 indexer of the shop synchronously (also when `generate` skips the processors) (`src/shopware/indexing.ts`), so the import is done and
 indexed when `generate` / `process` returns, without message queue workers. The reindex covers
-the whole shop (~4 min at 30k products on 6.6). A failed reindex is an `indexing` error result.
+the whole shop (~4 min at 30k products on 6.6). `product.indexer` runs in `PRODUCT_INDEX_RANGES` (4)
+parallel offset ranges (142 → 461 products/s at 750k rows on 6.6), the others one after another.
+A failed reindex is an `indexing` error result.
 
 **Bulk writes:** processors write many rows with `syncInChunks()` (250 rows per sync, deadlock
 retry), never one sync per product. Load existing rows for many IDs with `searchAllByEqualsAny()`.
