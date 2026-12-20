@@ -200,12 +200,14 @@ function buildProductMockClient(opts: {
     capturedSyncs: Array<{ entity: string; action: string; payload: ProductSyncPayload[] }>;
     /** Zero-based index of the `_action/sync` call that should be rejected */
     rejectSyncCall?: number;
+    /** Receives the headers of every `_action/sync` call */
+    capturedSyncHeaders?: unknown[];
     /** Receives every invoked operation name */
     operations?: string[];
 }): AdminApiClient {
     let syncCalls = 0;
     return createMockAdminClientWithInvoke(
-        async (operation: string, params: { body?: unknown }) => {
+        async (operation: string, params: { body?: unknown; headers?: unknown }) => {
             opts.operations?.push(operation);
             if (operation.includes("search/tax")) {
                 return { data: { data: [{ id: "tax-standard" }], total: 1 } };
@@ -231,6 +233,8 @@ function buildProductMockClient(opts: {
                 return { data: { data: ruleData, total: ruleData.length } };
             }
             if (operation.includes("_action/sync")) {
+                const entity = (params.body as Array<{ entity: string }>)[0]?.entity;
+                if (entity === "product") opts.capturedSyncHeaders?.push(params.headers);
                 if (syncCalls++ === opts.rejectSyncCall) {
                     throw new Error("Shopware rejected the batch");
                 }
@@ -410,7 +414,7 @@ describe("ShopwareHydrator hydrateEnvWithProductsDirect — idempotency", () => 
 });
 
 describe("ShopwareHydrator hydrateEnvWithProductsDirect — rejected batches", () => {
-    const products = Array.from({ length: 60 }, (_, i) => makeProduct(`prod-${i}`));
+    const products = Array.from({ length: 260 }, (_, i) => makeProduct(`prod-${i}`));
 
     test("returns the full count when every batch is accepted", async () => {
         const client = buildProductMockClient({ hasAlwaysValidRule: false, capturedSyncs: [] });
@@ -418,7 +422,7 @@ describe("ShopwareHydrator hydrateEnvWithProductsDirect — rejected batches", (
 
         const synced = await hydrator.hydrateEnvWithProductsDirect(products, "sc-id", "nav-id");
 
-        expect(synced).toBe(60);
+        expect(synced).toBe(260);
     });
 
     test("leaves products of a rejected batch out of the count and keeps uploading", async () => {
@@ -432,7 +436,7 @@ describe("ShopwareHydrator hydrateEnvWithProductsDirect — rejected batches", (
 
         const synced = await hydrator.hydrateEnvWithProductsDirect(products, "sc-id", "nav-id");
 
-        // First batch (50) rejected, second batch (10) still sent and accepted
+        // First batch (250) rejected, second batch (10) still sent and accepted
         expect(synced).toBe(10);
         expect(syncs.filter((s) => s.entity === "product")).toHaveLength(1);
     });
@@ -450,32 +454,41 @@ describe("ShopwareHydrator hydrateEnvWithProductsDirect — rejected batches", (
             rejected.push(...ids)
         );
 
-        expect(rejected).toEqual(products.slice(0, 50).map((p) => p.id));
+        expect(rejected).toEqual(products.slice(0, 250).map((p) => p.id));
     });
 
-    test("splits products into batches of 50", async () => {
+    test("splits products into batches of 250, sent without indexing", async () => {
         const syncs: Array<{ entity: string; action: string; payload: ProductSyncPayload[] }> = [];
-        const client = buildProductMockClient({ hasAlwaysValidRule: false, capturedSyncs: syncs });
+        const headers: unknown[] = [];
+        const client = buildProductMockClient({
+            hasAlwaysValidRule: false,
+            capturedSyncs: syncs,
+            capturedSyncHeaders: headers,
+        });
         const hydrator = new ShopwareHydrator(client);
 
         await hydrator.hydrateEnvWithProductsDirect(products, "sc-id", "nav-id");
 
-        expect(syncs.map((s) => s.payload.length)).toEqual([50, 10]);
+        expect(syncs.map((s) => s.payload.length)).toEqual([250, 10]);
+        expect(headers).toEqual([
+            { "indexing-behavior": "disable-indexing" },
+            { "indexing-behavior": "disable-indexing" },
+        ]);
     });
 
-    test("sends no empty batch when the count is a multiple of 50", async () => {
+    test("sends no empty batch when the count is a multiple of the batch size", async () => {
         const syncs: Array<{ entity: string; action: string; payload: ProductSyncPayload[] }> = [];
         const client = buildProductMockClient({ hasAlwaysValidRule: false, capturedSyncs: syncs });
         const hydrator = new ShopwareHydrator(client);
 
         const synced = await hydrator.hydrateEnvWithProductsDirect(
-            products.slice(0, 50),
+            products.slice(0, 250),
             "sc-id",
             "nav-id"
         );
 
-        expect(synced).toBe(50);
-        expect(syncs.map((s) => s.payload.length)).toEqual([50]);
+        expect(synced).toBe(250);
+        expect(syncs.map((s) => s.payload.length)).toEqual([250]);
     });
 
     test("returns 0 without calling Shopware when not authenticated", async () => {

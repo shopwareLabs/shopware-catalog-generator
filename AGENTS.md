@@ -574,9 +574,9 @@ interface PostProcessorOptions {
 | `media-product`    | Product with 3D models + videos (6.6+)           | none                                                                           |
 | `cms-testing`      | Testing category hierarchy                       | cms-\*, digital-product, media-product                                         |
 
-**Indexing:** while processors run, every `_action/sync` sends `indexing-behavior: disable-indexing`
-(a sync is ~3.5x faster without indexing in the request). `runProcessors()` then runs every
-indexer of the shop synchronously (`src/shopware/indexing.ts`), so the import is done and
+**Indexing:** the product upload (syncs of 250, 4 in parallel) and every processor `_action/sync` send `indexing-behavior: disable-indexing`
+(product upload 57 → 616 inserted products/s on lane 66). `runProcessors()` then runs every
+indexer of the shop synchronously (also when `generate` skips the processors) (`src/shopware/indexing.ts`), so the import is done and
 indexed when `generate` / `process` returns, without message queue workers. The reindex covers
 the whole shop (~4 min at 30k products on 6.6). A failed reindex is an `indexing` error result.
 

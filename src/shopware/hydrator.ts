@@ -35,6 +35,7 @@ import {
     buildCategoryPath,
     CATEGORY_PATH_SEPARATOR,
     capitalizeString,
+    ConcurrencyLimiter,
     generateSubdomainUrl,
     generateUUID,
     logger,
@@ -42,6 +43,7 @@ import {
     validateSubdomainName,
 } from "../utils/index.js";
 import { ShopwareClient, toCloneSource } from "./client.js";
+import { DISABLE_INDEXING } from "./indexing.js";
 
 interface SalesChannelDomainPayload {
     id: string;
@@ -162,6 +164,11 @@ function salesChannelPayload(
 const UPLOAD_PROGRESS_EVERY = 5000;
 
 /** Progress line every 5,000 products, so large uploads do not run silently for minutes */
+/** Products per `_action/sync` request of the product upload */
+export const PRODUCT_SYNC_BATCH_SIZE = 250;
+/** Product upload requests in flight (PHP-FPM on lane 66 has 12 workers) */
+const PRODUCT_SYNC_CONCURRENCY = 4;
+
 export function logUploadProgress(done: number, total: number): void {
     if (done === total || done % UPLOAD_PROGRESS_EVERY !== 0) return;
     logger.info(`  Uploaded ${done} of ${total} products...`, { cli: true });
@@ -620,25 +627,35 @@ export class ShopwareHydrator extends ShopwareClient {
         };
         const productPayload = products.map((p) => buildDirectProductPayload(p, upload));
 
-        // Sync products in batches of 50
-        const BATCH_SIZE = 50;
-        let created = 0;
-
-        for (let i = 0; i < productPayload.length; i += BATCH_SIZE) {
-            const batch = productPayload.slice(i, i + BATCH_SIZE);
-
-            try {
-                await this.sync([{ entity: "product", action: "upsert", payload: batch }]);
-                created += batch.length;
-                logUploadProgress(i + batch.length, productPayload.length);
-            } catch (error) {
-                logger.apiError("_action/sync (products)", 400, {
-                    request: batch.slice(0, 2),
-                    response: error,
-                });
-                onRejected?.(batch.map((p) => p.id));
-            }
+        // Without indexing: the import ends with a reindex of the whole shop (runProcessors or
+        // reindexAfterUpload), so indexing in each request was the same work twice (~80% of the
+        // upload time). Batches of 250, 4 at a time: 57 -> 616 inserted products/s on lane 66.
+        const batches: Array<typeof productPayload> = [];
+        for (let i = 0; i < productPayload.length; i += PRODUCT_SYNC_BATCH_SIZE) {
+            batches.push(productPayload.slice(i, i + PRODUCT_SYNC_BATCH_SIZE));
         }
+        let created = 0;
+        let sent = 0;
+        const limiter = new ConcurrencyLimiter(PRODUCT_SYNC_CONCURRENCY);
+        await limiter.all(
+            batches.map((batch) => async () => {
+                try {
+                    await this.sync(
+                        [{ entity: "product", action: "upsert", payload: batch }],
+                        DISABLE_INDEXING
+                    );
+                    created += batch.length;
+                } catch (error) {
+                    logger.apiError("_action/sync (products)", 400, {
+                        request: batch.slice(0, 2),
+                        response: error,
+                    });
+                    onRejected?.(batch.map((p) => p.id));
+                }
+                sent += batch.length;
+                logUploadProgress(sent, productPayload.length);
+            })
+        );
 
         await this.unlinkRemovedProductOptions(products);
         return created;

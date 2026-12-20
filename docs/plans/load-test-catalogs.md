@@ -584,6 +584,9 @@ Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices
       `product.stream` alone 6.4 s (42% of the time), every other updater alone within noise,
       all updaters 4.2 s (`disable-indexing` 3.0 s). The stream updater runs one query per
       product stream; lane 66 has 337 streams, the loadtest cross-selling uses 6 of them.
+    - **Fixed:** the product upload now sends `disable-indexing` (it was only wired into the
+      processor syncs, the upload used `DataHydrator.sync` without the header), in syncs of 250,
+      4 at a time. `generate` without processors now reindexes too (`finishImport`).
     - MariaDB on the lane runs with dev settings: `innodb_buffer_pool_size` 1 GB for 14.7 GB of
       data (177M page reads from disk since start, ~2.8 TB), `innodb_log_file_size` 128 MB
       (368 GB redo written), `innodb_flush_log_at_trx_commit=1`, `innodb_io_capacity=200`,

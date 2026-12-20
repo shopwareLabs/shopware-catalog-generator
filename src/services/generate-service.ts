@@ -38,6 +38,7 @@ import {
     DEFAULT_PROCESSOR_OPTIONS,
     registry,
     runProcessors,
+    finishImport,
     runProcessorsInSlices,
 } from "../post-processors/index.js";
 import {
@@ -518,6 +519,8 @@ async function runAllProcessors(
               ? []
               : await runProcessors(context, names);
     progress("processors", names.length, names.length);
+    // Products are uploaded without indexing, so a run without processors still indexes
+    if (skip) results.push(...(await finishImport(context)));
     return results;
 }
 

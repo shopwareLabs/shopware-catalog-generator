@@ -1,7 +1,7 @@
+import { ApiClientError } from "@shopware/api-client";
+
 import type { AdminApiClient, Schemas } from "./admin-client.js";
 import type { SearchResult, SyncOperation } from "./api-types.js";
-
-import { ApiClientError } from "@shopware/api-client";
 
 import {
     capitalizeString as capitalizeStringUtil,
@@ -99,10 +99,12 @@ export class ShopwareClient {
      * GenericRecord from @shopware/api-client omits boolean, but the Shopware API
      * fully supports it for fields like active, visible, private, etc.
      */
-    protected async sync(ops: SyncOperation[]): Promise<void> {
+    protected async sync(ops: SyncOperation[], indexing?: "disable-indexing"): Promise<void> {
         const client = this.getClient();
-        // @ts-expect-error GenericRecord omits boolean; Shopware API accepts it
-        const send = () => client.invoke("sync post /_action/sync", { body: ops });
+        const headers = indexing ? { "indexing-behavior": indexing } : undefined;
+        const send = () =>
+            // @ts-expect-error GenericRecord omits boolean; Shopware API accepts it
+            client.invoke("sync post /_action/sync", { body: ops, headers });
         try {
             await send();
         } catch (error) {

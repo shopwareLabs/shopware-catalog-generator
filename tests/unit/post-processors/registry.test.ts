@@ -5,6 +5,7 @@ import type { PostProcessor, PostProcessorContext } from "../../../src/post-proc
 import {
     cleanupProcessors,
     DEFAULT_PROCESSOR_OPTIONS,
+    finishImport,
     ImageProcessor,
     ManufacturerProcessor,
     ReviewProcessor,
@@ -289,6 +290,18 @@ describe("runProcessors", () => {
 
         expect(indexingDuringRun).toBe("disable-indexing");
         expect(api.syncIndexing).toBeNull();
+        expect(api.getCallsByEndpoint("_action/indexing/product.indexer")).toHaveLength(1);
+        logger.setMcpMode(false);
+    });
+
+    test("finishImport indexes the shop for a generate run without processors", async () => {
+        logger.setMcpMode(true);
+        const context = createMockContext();
+        const api = context.api as MockApiHelpers;
+        api.mockGetResponse("_action/cache_info", { indexers: { "product.indexer": [] } });
+
+        await finishImport(context);
+
         expect(api.getCallsByEndpoint("_action/indexing/product.indexer")).toHaveLength(1);
         logger.setMcpMode(false);
     });

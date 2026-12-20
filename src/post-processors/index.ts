@@ -413,9 +413,10 @@ async function runProcessorBatches(
 
 /**
  * End of an import: index the shop once (unless `skipReindex`), then clear the shop HTTP
- * cache. Dry runs do nothing.
+ * cache. Dry runs do nothing. `generate` without processors calls it too: the product upload
+ * skips indexing, so the shop has to be indexed after it either way.
  */
-async function finishImport(context: PostProcessorContext): Promise<PostProcessorResult[]> {
+export async function finishImport(context: PostProcessorContext): Promise<PostProcessorResult[]> {
     if (context.options.dryRun) return [];
     const results = context.options.skipReindex ? [] : await reindexAfterImport(context);
     if (context.options.skipReindex) logReindexSkipped();
