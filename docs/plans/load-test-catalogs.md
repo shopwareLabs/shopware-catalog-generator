@@ -536,6 +536,34 @@ Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices
     - `deleteEntities` deletes in syncs of 1,000 rows. The images and cross-selling cleanups
       sent every ID in one delete (514k `product_media` rows), the likely cause of the 500s;
       to be confirmed with the 250k cleanup.
+- **250k with OpenSearch (2026-12-20, lane 66, OpenSearch 2, 2 GB heap, 3 GB container):**
+    - Setup: `COMPOSE_PROFILES=opensearch` in the lane `.env`, `SHOPWARE_ES_ENABLED=1` and
+      `SHOPWARE_ES_INDEXING_ENABLED=1` on `web`, heap via `OPENSEARCH_JAVA_OPTS` in
+      `instances/sw66.yaml`.
+    - `es:index --no-queue` ran out of memory after 2m17s (2 GB `memory_limit`, ~253k rows,
+      `OutOfMemoryError` in the opensearch-php `Connection.php`). With the queue
+      (`es:index`, then 6 `messenger:consume async low_priority --memory-limit=768M` workers
+      in restart loops) the index was done in **~3 min** (7,481 messages). The alias stayed on
+      the half-built index of the failed run until `es:create:alias`; `es:index:cleanup -f`
+      removed that index.
+    - Index: 15.5M documents (nested docs included), 5.5 GB. MySQL: 14.7 GB, of which
+      `product_search_keyword` 7.4 GB, `product` 1.9 GB, `seo_url` 1.3 GB.
+    - **Storefront, cold caches** (`cache:clear` + `cache:pool:clear --all`, curl):
+
+        | Request                                 | MySQL           | OpenSearch                |
+        | --------------------------------------- | --------------- | ------------------------- |
+        | Homepage (listing over all 250k)        | 502 after 120 s | 3.3 s, then 0.03 s cached |
+        | Homepage `?p=2`                         | 502             | 0.72 s                    |
+        | Search "usb" (25,125 hits)              | 50.7 s          | 0.52 s                    |
+        | Category listing, page 2, sort by price | n/a             | 0.28-0.49 s               |
+        | Product page (variant)                  | n/a             | 0.28-0.47 s               |
+        | DE homepage                             | 502             | 0.90 s                    |
+
+    - **Deep pages fail:** homepage `?p=500` is a 500. OpenSearch rejects `from + size` over
+      `index.max_result_window` (10,000; page 500 x 24 = 12,000), and Shopware does not catch
+      the `BadRequest400Exception`. MySQL has no such limit (but was too slow to get there).
+    - Disk: 250k needs ~20 GB (MySQL + index). 1M would need ~80 GB; the Podman VM disk
+      (175 GB) has 58 GB free.
 - Still open from this run: storefront check in the browser, 250k cleanup, worker-restart reindex.
 
 ### Core issue: a review write reindexes the whole product (https://github.com/shopware/shopware/issues/24401)
