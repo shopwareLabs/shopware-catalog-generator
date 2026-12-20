@@ -564,6 +564,30 @@ Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices
       the `BadRequest400Exception`. MySQL has no such limit (but was too slow to get there).
     - Disk: 250k needs ~20 GB (MySQL + index). 1M would need ~80 GB; the Podman VM disk
       (175 GB) has 58 GB free.
+- **Import speed, where the time goes (2026-12-20, lane 66, 250k store):**
+    - 250k run per slice of 10,080 products: product upload 150-170 s (60-65 products/s),
+      processors ~45 s. 200k products: ~1 h upload, then **3 h 53 min reindex**.
+    - Product upload (`hydrateEnvWithProductsDirect`): sequential syncs of 50, indexing in the
+      request, although the whole shop is reindexed afterwards anyway.
+    - Benchmark (`/tmp/lt-measure/bench/bench-upload.ts`, real payloads of 1,000 products of
+      slice 25, products/s):
+
+        | Case                                        | Update existing | Insert new |
+        | ------------------------------------------- | --------------- | ---------- |
+        | A batch 50, indexing on, 1 request (today)  | 59              | 57         |
+        | B batch 50, `disable-indexing`              | 329             | 171        |
+        | C batch 250, `disable-indexing`             | 470             | 269        |
+        | D batch 250, `disable-indexing`, 4 parallel | 882             | 616        |
+        | E batch 250, `disable-indexing`, 8 parallel | 1,162           | 676        |
+
+    - In-request indexing per updater (`indexing-skip`, update case, 11.0 s per 1,000): skipping
+      `product.stream` alone 6.4 s (42% of the time), every other updater alone within noise,
+      all updaters 4.2 s (`disable-indexing` 3.0 s). The stream updater runs one query per
+      product stream; lane 66 has 337 streams, the loadtest cross-selling uses 6 of them.
+    - MariaDB on the lane runs with dev settings: `innodb_buffer_pool_size` 1 GB for 14.7 GB of
+      data (177M page reads from disk since start, ~2.8 TB), `innodb_log_file_size` 128 MB
+      (368 GB redo written), `innodb_flush_log_at_trx_commit=1`, `innodb_io_capacity=200`,
+      binlog off.
 - Still open from this run: storefront check in the browser, 250k cleanup, worker-restart reindex.
 
 ### Core issue: a review write reindexes the whole product (https://github.com/shopware/shopware/issues/24401)
