@@ -601,12 +601,51 @@ Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices
       [#22856](https://github.com/shopware/shopware/pull/22856) InheritanceUpdater 30 → 3
       UPDATEs; [#18763](https://github.com/shopware/shopware/pull/18763) cheapest price one
       SELECT per chunk. [#12651](https://github.com/shopware/shopware/pull/12651) only helps
-      re-runs. Nothing on trunk removes the one-search-per-stream cost of `product.stream`;
-      option: skip it during the reindex and run `product_stream.indexer` once.
+      re-runs. Nothing on trunk removes the one-search-per-stream cost of `product.stream`.
     - MariaDB on the lane runs with dev settings: `innodb_buffer_pool_size` 1 GB for 14.7 GB of
       data (177M page reads from disk since start, ~2.8 TB), `innodb_log_file_size` 128 MB
       (368 GB redo written), `innodb_flush_log_at_trx_commit=1`, `innodb_io_capacity=200`,
       binlog off.
+- **Reindex speed, measured (2026-12-20, lane 66, 250k store, OpenSearch on):** `product.indexer`
+  through `POST _action/indexing/product.indexer` from a fixed offset (`LastIdQuery` on
+  `auto_increment`, 50 products per batch). Cost depends on the range (variant blocks are
+  slower), so each comparison runs on the same or alternating ranges.
+    - **DB tuning** (buffer pool 2.5 GB, redo log 1 GB, `innodb_flush_log_at_trx_commit=2`,
+      `innodb_io_capacity=2000`; 2.5 GB rather than 3 GB because the shared VM had 3.6 GB free
+      and no swap): full indexer 2.66 / 2.77 → 3.17 / 3.00 batches/s (+13%, ABBA order, fresh
+      ranges); with `product.stream` skipped no difference (5.2–5.5 batches/s both). Upload of
+      1,000 products: too noisy to call (57 → 58–77 products/s per batch of 50, 616 → 609–968 for
+      250 × 4). A small gain, the import does not wait on the database settings.
+    - **Per updater**, same warm range (910000–920000), ms per batch of 50: full 352,
+      `product.stream` 164, `product.seo-url` 38, inheritance 16, category denormalizer 15,
+      many-to-many id fields 11, cheapest price 9, variant listing 7, the others within noise,
+      86 left with every updater skipped (iteration, Elasticsearch update ~21 ms, events).
+      The trunk backports above target updaters worth ~58 ms of 352, at most ~16% even if they
+      removed them completely: not worth patching the lane.
+    - With `SHOPWARE_ES_INDEXING_ENABLED=0` the updaters got slower (stream skipped 272–283 ms
+      instead of 185–191 ms, reproduced after switching back). Cause not found; ES stays on.
+    - **Skipping `product.stream` and rebuilding the mapping afterwards does not pay off.**
+      `product_stream_mapping.indexer::iterate()` returns null and `product_stream.indexer` only
+      rebuilds `api_filter`, so neither rebuilds the mapping. The rebuild is an empty upsert
+      (`{id}`) of every product_stream, which queues one message per stream. All 337 streams
+      with 4 workers: **1,950 s**, back to the same 744,749 rows. Three loadtest streams map
+      372k, 211k and 161k products and page serially, so the largest stream sets the time.
+    - **Parallel offset ranges** (disjoint ranges, one request loop each, no errors or
+      deadlocks seen in 60 s windows), products/s:
+
+        | Ranges | `product.stream` skipped | Full indexer |
+        | ------ | ------------------------ | ------------ |
+        | 1      | 282                      | ~142         |
+        | 2      | 533                      |              |
+        | 4      | 772                      | 461          |
+        | 6      | 1,067                    |              |
+        | 8      | 1,279                    |              |
+
+        For 750k products `product.indexer` takes ~88 min sequential today, ~27 min with 4 ranges
+        (full indexer), and ~10 min with 8 ranges and the stream skipped plus 32 min of mapping
+        rebuild. **Next: run `product.indexer` in parallel ranges in `reindexShop`** (split the
+        `auto_increment` range, stop each loop at the next range's start), and measure 8 ranges
+        with the full indexer.
 - Still open from this run: storefront check in the browser, 250k cleanup, worker-restart reindex.
 
 ### Core issue: a review write reindexes the whole product (https://github.com/shopware/shopware/issues/24401)
