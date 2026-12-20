@@ -587,6 +587,22 @@ Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices
     - **Fixed:** the product upload now sends `disable-indexing` (it was only wired into the
       processor syncs, the upload used `DataHydrator.sync` without the header), in syncs of 250,
       4 at a time. `generate` without processors now reindexes too (`finishImport`).
+    - **Duplicate reindex chains, cause found in code:** 6.6 `CategoryTreeMovedSubscriber` queues
+      a full `category.indexer` + `product.indexer` chain for every SalesChannel write whose
+      payload contains `footerCategoryId`, `serviceCategoryId` or `navigationCategoryId`, also
+      for unchanged values (`getPrimaryKeysWithPropertyChange` only checks `array_key_exists`).
+      `cms-footer-pages` wrote both IDs to every SalesChannel on every run, so each run queued one
+      chain per SalesChannel. Fixed: it skips SalesChannels whose roots are already set. Not yet
+      confirmed on a lane run. Doctrine queues do not deduplicate messages (6.6 nor trunk).
+    - **Trunk indexing work to backport to 6.6** (research, not measured yet):
+      [#23212](https://github.com/shopware/shopware/pull/23212) batches single-row UPDATEs of
+      the tree, category denormalizer, rating, variant listing and cheapest price updaters
+      (`MultiUpdateQueryQueue`, moderate backport);
+      [#22856](https://github.com/shopware/shopware/pull/22856) InheritanceUpdater 30 → 3
+      UPDATEs; [#18763](https://github.com/shopware/shopware/pull/18763) cheapest price one
+      SELECT per chunk. [#12651](https://github.com/shopware/shopware/pull/12651) only helps
+      re-runs. Nothing on trunk removes the one-search-per-stream cost of `product.stream`;
+      option: skip it during the reindex and run `product_stream.indexer` once.
     - MariaDB on the lane runs with dev settings: `innodb_buffer_pool_size` 1 GB for 14.7 GB of
       data (177M page reads from disk since start, ~2.8 TB), `innodb_log_file_size` 128 MB
       (368 GB redo written), `innodb_flush_log_at_trx_commit=1`, `innodb_io_capacity=200`,

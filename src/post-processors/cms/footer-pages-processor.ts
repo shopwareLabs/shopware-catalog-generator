@@ -225,6 +225,14 @@ class FooterPagesProcessorImpl extends BaseCmsProcessor implements PostProcessor
         serviceRootId: string,
         errors: string[]
     ): Promise<void> {
+        // Shopware queues a full category + product reindex for every SalesChannel write that
+        // contains footerCategoryId (CategoryTreeMovedSubscriber, also for unchanged values)
+        if (
+            salesChannel.footerCategoryId === footerRootId &&
+            salesChannel.serviceCategoryId === serviceRootId
+        ) {
+            return;
+        }
         const payload: SalesChannelUpdatePayload = {
             id: salesChannel.id,
             footerCategoryId: footerRootId,
