@@ -27,6 +27,13 @@ import { errorMessage, syncOwnedRows } from "./processor-utils.js";
 
 const CROSS_SELLING_NAME = "Similar Products";
 const STREAM_PREFIX = "cross-sell";
+/** `cross-sell-<categoryId>`: only names this processor writes, never a stream someone named alike */
+const CATEGORY_STREAM_NAME = /^cross-sell-([0-9a-f]{32})$/;
+
+interface CategoryStream {
+    id: string;
+    name: string;
+}
 
 /** Existing Shopware data the processor reuses */
 interface ExistingCrossSelling {
@@ -108,6 +115,59 @@ function referencedStreamIds(crossSellings: CrossSellingEntry[]): string[] {
         cs.productStreamId ? [cs.productStreamId] : []
     );
     return [...new Set(streamIds)];
+}
+
+/** Category ID in a `cross-sell-<categoryId>` stream name, undefined for any other name */
+function streamCategoryId(name: string): string | undefined {
+    return CATEGORY_STREAM_NAME.exec(name)?.[1];
+}
+
+/** Every category stream of this processor, of all stores (all pages) */
+async function loadCategoryStreams(context: PostProcessorContext): Promise<CategoryStream[]> {
+    return searchAllByFilter<CategoryStream>(
+        context,
+        "product-stream",
+        [{ type: "prefix", field: "name", value: STREAM_PREFIX }],
+        { includes: { product_stream: ["id", "name"] } }
+    );
+}
+
+/**
+ * Category streams whose category no longer exists in Shopware. Left behind when a store's
+ * products (and with them their cross-selling entries) were deleted before its streams.
+ */
+async function findOrphanedStreams(
+    context: PostProcessorContext,
+    streams: CategoryStream[]
+): Promise<CategoryStream[]> {
+    const withCategory = streams.flatMap((stream) => {
+        const categoryId = streamCategoryId(stream.name);
+        return categoryId ? [{ stream, categoryId }] : [];
+    });
+    if (withCategory.length === 0) return [];
+
+    const categoryIds = [...new Set(withCategory.map((s) => s.categoryId))];
+    const existing = await searchAllByEqualsAny<{ id: string }>(
+        context,
+        "category",
+        "id",
+        categoryIds,
+        { includes: { category: ["id"] } }
+    );
+    const existingIds = new Set(existing.map((category) => category.id));
+    return withCategory.filter((s) => !existingIds.has(s.categoryId)).map((s) => s.stream);
+}
+
+/** Category streams of this store: its products' primary categories */
+function ownCategoryStreams(
+    context: PostProcessorContext,
+    streams: CategoryStream[]
+): CategoryStream[] {
+    const ownCategoryIds = new Set(context.blueprint.products.map((p) => p.primaryCategoryId));
+    return streams.filter((stream) => {
+        const categoryId = streamCategoryId(stream.name);
+        return categoryId !== undefined && ownCategoryIds.has(categoryId);
+    });
 }
 
 /**
@@ -272,15 +332,45 @@ class CrossSellingProcessorImpl implements PostProcessor {
         return { name: this.name, deleted, errors, durationMs: 0 };
     }
 
-    /** Delete the cross-selling entries of the SalesChannel's products, then their streams */
+    /**
+     * Delete the cross-selling entries of the SalesChannel's products, then their streams, the
+     * streams of the store's categories and the streams of categories that no longer exist.
+     * The streams go even when the entries are already gone: deleting the products (core
+     * cleanup) cascades to their cross-selling entries, so they no longer point at the streams.
+     */
     private async deleteSalesChannelCrossSelling(
         context: PostProcessorContext,
         progress: { deleted: number }
     ): Promise<void> {
+        const referenced = await this.deleteCrossSellingEntries(context, progress);
+        const streams = await loadCategoryStreams(context);
+        const orphaned = await findOrphanedStreams(context, streams);
+        const streamIds = [
+            ...new Set([
+                ...referenced,
+                ...ownCategoryStreams(context, streams).map((s) => s.id),
+                ...orphaned.map((s) => s.id),
+            ]),
+        ];
+        if (streamIds.length === 0) return;
+
+        await context.api.deleteEntities("product_stream", streamIds);
+        progress.deleted += streamIds.length;
+        logger.info(
+            `    Deleted ${streamIds.length} product streams (${orphaned.length} of deleted categories)`,
+            { cli: true }
+        );
+    }
+
+    /** Delete the cross-selling entries of the SalesChannel's products, return their stream IDs */
+    private async deleteCrossSellingEntries(
+        context: PostProcessorContext,
+        progress: { deleted: number }
+    ): Promise<string[]> {
         const productIds = await getAllSalesChannelProductIds(context);
         if (productIds.length === 0) {
             logger.info("    No products found in SalesChannel", { cli: true });
-            return;
+            return [];
         }
 
         const crossSellings = await searchAllByEqualsAny<CrossSellingEntry>(
@@ -292,7 +382,7 @@ class CrossSellingProcessorImpl implements PostProcessor {
         );
         if (crossSellings.length === 0) {
             logger.info("    No cross-selling entries found", { cli: true });
-            return;
+            return [];
         }
 
         // Delete cross-selling entries first (they reference streams)
@@ -300,28 +390,45 @@ class CrossSellingProcessorImpl implements PostProcessor {
         await context.api.deleteEntities("product_cross_selling", crossSellingIds);
         progress.deleted += crossSellingIds.length;
         logger.info(`    Deleted ${crossSellingIds.length} cross-selling entries`, { cli: true });
-
-        const streamIds = referencedStreamIds(crossSellings);
-        if (streamIds.length === 0) return;
-
-        await context.api.deleteEntities("product_stream", streamIds);
-        progress.deleted += streamIds.length;
-        logger.info(`    Deleted ${streamIds.length} product streams`, { cli: true });
+        return referencedStreamIds(crossSellings);
     }
 
-    /** Find existing product streams created by this processor (name -> id) */
+    /**
+     * Find existing product streams created by this processor (name -> id). Streams of
+     * categories that no longer exist are deleted first: Shopware's ProductStreamUpdater
+     * searches every stream for each indexed product batch, so leftovers slow every import.
+     */
     private async findExistingStreams(context: PostProcessorContext): Promise<Map<string, string>> {
+        let streams: CategoryStream[];
         try {
             // All pages: a large catalog has more category streams than one page holds
-            const streams = await searchAllByFilter<{ id: string; name: string }>(
-                context,
-                "product-stream",
-                [{ type: "prefix", field: "name", value: STREAM_PREFIX }],
-                { includes: { product_stream: ["id", "name"] } }
-            );
-            return new Map(streams.map((s) => [s.name, s.id]));
+            streams = await loadCategoryStreams(context);
         } catch {
             return new Map();
+        }
+        const deleted = await this.deleteOrphanedStreams(context, streams);
+        const kept = streams.filter((s) => !deleted.has(s.id));
+        return new Map(kept.map((s) => [s.name, s.id]));
+    }
+
+    /** Delete the streams of deleted categories, return their IDs (none when it fails) */
+    private async deleteOrphanedStreams(
+        context: PostProcessorContext,
+        streams: CategoryStream[]
+    ): Promise<Set<string>> {
+        try {
+            const orphanedIds = (await findOrphanedStreams(context, streams)).map((s) => s.id);
+            if (orphanedIds.length === 0) return new Set();
+            await context.api.deleteEntities("product_stream", orphanedIds);
+            logger.info(`    Deleted ${orphanedIds.length} product streams of deleted categories`, {
+                cli: true,
+            });
+            return new Set(orphanedIds);
+        } catch (error) {
+            logger.warn(`    Could not delete orphaned product streams: ${errorMessage(error)}`, {
+                cli: true,
+            });
+            return new Set();
         }
     }
 

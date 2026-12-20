@@ -520,6 +520,70 @@ describe("CrossSellingProcessor (characterization)", () => {
             expect(payload.map((p) => p.productStreamId)).toEqual(["stream-x", "stream-x"]);
         });
 
+        test("deletes streams of deleted categories before creating, never reuses them", async () => {
+            const live = "a".repeat(32);
+            const gone = "b".repeat(32);
+            const otherStore = "c".repeat(32);
+            const mockApi = apiWithoutResults();
+            mockApi.mockSearchResponse("product-stream", [
+                { id: "stream-live", name: `cross-sell-${live}` },
+                { id: "stream-gone", name: `cross-sell-${gone}` },
+                { id: "stream-other", name: `cross-sell-${otherStore}` },
+            ]);
+            mockApi.mockSearchResponse("category", [{ id: live }, { id: otherStore }]);
+            const { context } = createTestContext({
+                blueprint: blueprintWith([live, live, gone, gone]),
+                mockApi,
+            });
+
+            await CrossSellingProcessor.process(context);
+
+            const [deleteSync, streamSync, crossSync] = syncBodies(mockApi);
+            expect(deleteSync).toEqual({
+                "delete-product_stream": {
+                    entity: "product_stream",
+                    action: "delete",
+                    payload: [{ id: "stream-gone" }],
+                },
+            });
+            const newStreams = streamSync?.createStreams?.payload as Array<{ id: string }>;
+            expect(newStreams).toHaveLength(1);
+            const newStreamId = newStreams[0]?.id ?? "";
+            expect(newStreamId).not.toBe("stream-gone");
+            const payload = crossSync?.createCrossSelling?.payload as Array<{
+                productStreamId: string;
+            }>;
+            expect(payload.map((p) => p.productStreamId)).toEqual([
+                "stream-live",
+                "stream-live",
+                newStreamId,
+                newStreamId,
+            ]);
+        });
+
+        test("keeps the existing streams when the orphan lookup fails", async () => {
+            const live = "a".repeat(32);
+            const mockApi = apiWithoutResults();
+            mockApi.mockSearchResponse("product-stream", [
+                { id: "stream-live", name: `cross-sell-${live}` },
+            ]);
+            failSearchFor(mockApi, "category");
+            const { context } = createTestContext({
+                blueprint: blueprintWith([live, live]),
+                mockApi,
+            });
+
+            const result = await CrossSellingProcessor.process(context);
+
+            expect(result.errors).toEqual([]);
+            const bodies = syncBodies(mockApi);
+            expect(bodies).toHaveLength(1);
+            const payload = bodies[0]?.createCrossSelling?.payload as Array<{
+                productStreamId: string;
+            }>;
+            expect(payload.map((p) => p.productStreamId)).toEqual(["stream-live", "stream-live"]);
+        });
+
         test("makes no API calls for a blueprint without products", async () => {
             const mockApi = apiWithoutResults();
             const { context } = createTestContext({
@@ -796,7 +860,82 @@ describe("CrossSellingProcessor (characterization)", () => {
                     },
                 ],
             });
-            expect(mockApi.getCalls().map((c) => c.endpoint)).toEqual(["search/product"]);
+            // No entries to delete: only the category stream lookup follows
+            expect(mockApi.getCalls().map((c) => c.endpoint)).toEqual([
+                "search/product",
+                "search/product-stream",
+            ]);
+        });
+
+        test("deletes the store's and orphaned category streams when the entries are already gone", async () => {
+            const own = "a".repeat(32);
+            const deleted = "b".repeat(32);
+            const otherStore = "c".repeat(32);
+            const mockApi = createMockApiHelpers();
+            // Core cleanup ran first: products (and their cross-selling) are gone
+            mockApi.mockSearchResponse("product", []);
+            mockApi.mockSearchResponse("product-stream", [
+                { id: "stream-own", name: `cross-sell-${own}` },
+                { id: "stream-orphan", name: `cross-sell-${deleted}` },
+                { id: "stream-other", name: `cross-sell-${otherStore}` },
+                { id: "stream-foreign", name: "cross-sell-campaign" },
+            ]);
+            // The store's own category still exists (processor cleanup before core cleanup)
+            mockApi.mockSearchResponse("category", [{ id: own }, { id: otherStore }]);
+            const blueprint = createTestBlueprint({
+                products: [createTestProduct({ id: "p1", primaryCategoryId: own })],
+            });
+            const { context } = createTestContext({ blueprint, mockApi });
+
+            const result = await CrossSellingProcessor.cleanup!(context);
+
+            expect(result).toEqual({
+                name: "cross-selling",
+                deleted: 2,
+                errors: [],
+                durationMs: 0,
+            });
+            expect(syncBodies(mockApi)).toEqual([
+                {
+                    "delete-product_stream": {
+                        entity: "product_stream",
+                        action: "delete",
+                        payload: [{ id: "stream-own" }, { id: "stream-orphan" }],
+                    },
+                },
+            ]);
+            const categorySearch = mockApi.getCalls().find((c) => c.endpoint === "search/category");
+            expect(categorySearch?.body).toMatchObject({
+                _filters: [{ type: "equalsAny", field: "id", value: [own, deleted, otherStore] }],
+            });
+        });
+
+        test("deletes a stream once when it is referenced and belongs to the store", async () => {
+            const own = "a".repeat(32);
+            const mockApi = createMockApiHelpers();
+            mockApi.mockSearchResponse("product", [{ id: "p1" }]);
+            mockApi.mockSearchResponse("product-cross-selling", [
+                { id: "cs1", productStreamId: "stream-own" },
+            ]);
+            mockApi.mockSearchResponse("product-stream", [
+                { id: "stream-own", name: `cross-sell-${own}` },
+            ]);
+            mockApi.mockSearchResponse("category", [{ id: own }]);
+            const blueprint = createTestBlueprint({
+                products: [createTestProduct({ id: "p1", primaryCategoryId: own })],
+            });
+            const { context } = createTestContext({ blueprint, mockApi });
+
+            const result = await CrossSellingProcessor.cleanup!(context);
+
+            expect(result.deleted).toBe(2);
+            expect(syncBodies(mockApi)[1]).toEqual({
+                "delete-product_stream": {
+                    entity: "product_stream",
+                    action: "delete",
+                    payload: [{ id: "stream-own" }],
+                },
+            });
         });
 
         test("keeps the entries already deleted when the stream delete fails", async () => {
