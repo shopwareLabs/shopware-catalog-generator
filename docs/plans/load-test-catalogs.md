@@ -646,6 +646,7 @@ Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices
         rebuild. **Next: run `product.indexer` in parallel ranges in `reindexShop`** (split the
         `auto_increment` range, stop each loop at the next range's start), and measure 8 ranges
         with the full indexer.
+
     - **331 of the 337 streams were our own leftovers** (`cross-sell-<categoryId>` from the 1k/10k
       runs of 2026-12-16, category deleted, no cross-selling, no matches). After deleting them
       (6 streams left, mapping unchanged at 744,749 rows) the full indexer on the same warm range

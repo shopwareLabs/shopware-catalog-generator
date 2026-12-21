@@ -955,6 +955,7 @@ describe("BlueprintHydrator.hydratePackagingOnly", () => {
         });
         const existing: HydratedBlueprint = {
             ...createTestHydratedBlueprint(),
+            hydratedAt: "2020-01-01T00:00:00.000Z",
             products: [
                 createTestProduct({ id: "a", name: "Lamp" }),
                 createTestProduct({ id: "b", name: "Candles" }),
