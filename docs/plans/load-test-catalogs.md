@@ -690,8 +690,8 @@ insert). 6 product streams (the leaked cross-sell streams were deleted). Run wit
 - **On a sw-dev lane test-e2e does not use `reindexShop`**: it runs
   `dal:refresh:index --use-queue` with `E2E_REINDEX_WORKERS` (6) workers at up to 1 GB PHP
   memory each, too much for this VM at 500k.
-- **Second API reindex attempt** (after `es:index` via the queue with 3 workers, ~25 min for
-  13k messages, and `es:create:alias`): 4 ranges ran for 6,440 s and indexed about 1.4M of the
+- **Second API reindex attempt** (after `es:index` via the queue with 3 workers, ~10 min of worker time for
+  ~15k messages, and `es:create:alias`): 4 ranges ran for 6,440 s and indexed about 1.4M of the
   1.49M product rows (~230 rows/s, half of the 461/s benchmark without memory pressure and
   with an existing OpenSearch index). Then the kernel OOM-killed `mariadbd` a third time
   (another person's container held 6.4 GB, the VM had ~190 MB available).
