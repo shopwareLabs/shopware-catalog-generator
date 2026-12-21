@@ -654,6 +654,54 @@ Seed: electronics (~90 products), `blueprint scale --products=250000`, 25 slices
       almost entirely the leaked streams; the cross-selling cleanup now deletes them.
 - Still open from this run: storefront check in the browser, 250k cleanup, worker-restart reindex.
 
+### 2026-12-21, lane 66 (OpenSearch on, MariaDB tuned), 500,000 products
+
+Seed: electronics (~90 products), `blueprint scale --products=500000`, 50 slices of up to
+10,080 products. The first 250k product IDs already existed from the 250k run (update, not
+insert). 6 product streams (the leaked cross-sell streams were deleted). Run with
+`./test-e2e.sh --sw-dev=66 --reuse=loadtest --skip-hydrate --languages=none`.
+
+- **Scale to 500k: 0.4 s**, 442 MB cache on disk.
+- **`generate` (upload + every processor per slice): ~56 min** for 500k products
+  (08:46 → 09:42), 0 processor errors, 869,676 processed. About one slice of 10,080 per
+  minute, slowing to ~2 min per slice for the last ones; new slices (26+) were no slower than
+  the updated ones. The 250k run uploaded at 60-65 products/s.
+- **test-e2e step 4** (`process` per processor group, again over all 50 slices) then ran
+  until the `images` step, when **the VM ran out of memory and the kernel killed `mariadbd`**
+  (3.0 GB RSS, `innodb_buffer_pool_size=2560M`). The podman VM has 16 GB and no swap and is
+  shared with other lanes and other people's containers (~6 GB). With
+  `innodb_flush_log_at_trx_commit=2` a process kill loses no committed data (only an OS crash
+  does). Buffer pool lowered to 2048M.
+- The remaining steps (images, digital/media product, cms-testing, theme) passed afterwards
+  with 0 errors.
+- **First real run of the parallel API reindex** (`reindexShop`, 4 ranges, full
+  `product.indexer`, 1,489,199 product rows): ranges 1-3 finished after 381-415 s (1,000
+  batches each); range 4 failed with a 502 after ~650 s. No OOM kill at that moment, but the
+  VM had ~150 MB free. 15 min later the kernel OOM-killed OpenSearch (2.7 GB RSS, 2 GB heap).
+  OpenSearch heap lowered to 1 GB. The container has no data volume, so the restart lost the
+  product index.
+- With `SHOPWARE_ES_INDEXING_ENABLED=1` the product indexer writes to OpenSearch in the same
+  request: with the index gone every batch fails (`index_not_found_exception`). Order after
+  losing OpenSearch: `es:index` first, then the DAL reindex.
+- **12,302 `ProductIndexingMessage`s were queued during `generate`** (07:46-08:42 UTC),
+  although every `_action/sync` sends `disable-indexing`. Some other write (single-entity
+  request or a core subscriber) queues product indexing. Not found yet; they were deleted
+  before inspecting the payload, because the full reindex follows anyway.
+- **On a sw-dev lane test-e2e does not use `reindexShop`**: it runs
+  `dal:refresh:index --use-queue` with `E2E_REINDEX_WORKERS` (6) workers at up to 1 GB PHP
+  memory each, too much for this VM at 500k.
+- **Second API reindex attempt** (after `es:index` via the queue with 3 workers, ~25 min for
+  13k messages, and `es:create:alias`): 4 ranges ran for 6,440 s and indexed about 1.4M of the
+  1.49M product rows (~230 rows/s, half of the 461/s benchmark without memory pressure and
+  with an existing OpenSearch index). Then the kernel OOM-killed `mariadbd` a third time
+  (another person's container held 6.4 GB, the VM had ~190 MB available).
+  A phpstan run of another person (4 GB) caused the second kill in between.
+- **Result: the 500k upload works (~56 min), but the shared 16 GB VM cannot hold MariaDB,
+  OpenSearch and the reindex next to other people's work.** The shop is not fully indexed,
+  verify and the browser check did not run.
+- **1M needs a dedicated or bigger VM** (memory and disk, one VM restart agreed with the
+  other lane owners), not more tuning of the generator.
+
 ### Core issue: a review write reindexes the whole product (https://github.com/shopware/shopware/issues/24401)
 
 - `ProductReviewDefinition::getParentDefinitionClass()` returns `ProductDefinition` (`:56-59`), so
