@@ -702,6 +702,62 @@ insert). 6 product streams (the leaked cross-sell streams were deleted). Run wit
 - **1M needs a dedicated or bigger VM** (memory and disk, one VM restart agreed with the
   other lane owners), not more tuning of the generator.
 
+#### 2026-12-24 retry: reindex on a quiet VM
+
+Only the trunk lane was in use (VM ~8.3 GB available the whole time, no OOM kill). Pool
+2048M, OpenSearch heap 1g. The OpenSearch product index survived the restarts this time
+(`sw_product_1797857073`, alias set), so no `es:index` was needed.
+
+- **`product.indexer` with 4 ranges: 1,489,199 rows in 2,931 s, ~508 rows/s** (second attempt
+  under memory pressure: ~230 rows/s; 750k benchmark without OpenSearch: 461/s). MariaDB stayed
+  at ~2.4 GB, OpenSearch at ~1.7 GB.
+- **The ranges are unbalanced.** They split the `auto_increment` span (302 - 1,861,941) into
+  equal parts, but earlier deletes left gaps: range 1 held 108,118 rows (done after ~760 s),
+  ranges 2-4 held 450-465k rows each (~2,930 s). For 36 minutes only 3 ranges ran. Splitting
+  by row count (quantiles of `auto_increment`) would give ~372k rows per range, ~2,350 s
+  instead of ~2,930 s. Range completion is not logged either, so a finished range looks stuck.
+- **`media.indexer` fails at 512 MB PHP memory** (`Allowed memory size of 536870912 bytes
+  exhausted (tried to allocate 96473088 bytes)`). Cause, read in the 6.6 code: after each batch
+  of 50 media, `MediaIndexer` dispatches `MediaIndexerEvent`, and
+  `CacheInvalidationSubscriber::invalidateMedia` loads every product and variant that uses
+  those media in one query (`product_media` left join `product` on `parent_id`). Scale copies
+  share the seed's images (`imageSourceId`), so one media is used by up to 5,556 products
+  (1,571 on average over 650 media); the first batch of 50 media returns **423,609 rows**.
+  Real shops share images too (brand banners, placeholders), but rarely across thousands of
+  products; not an upstream issue before checking real shops and prototyping (see the
+  upstream rule). The `reindexShop` run stops at the first failing indexer, so every indexer
+  after `media.indexer` did not run either.
+- Finished the remaining 10 indexers (media, cms_page_media_usage, media_folder*, rule, flow,
+  payment_method, promotion, theme) on the lane with
+  `php -d memory_limit=2G bin/console dal:refresh:index --skip=<the 6 done>`: **3 min 9 s**.
+- **Source of the queued `ProductIndexingMessage`s found and fixed** (`d308e19`): after each
+  product upload, `unlinkRemovedProductOptions()` sent the `product_property` delete without
+  `indexing-behavior`. Reproduced on lane 66: one such delete for a variant parent with 12
+  variants, for a link that does not exist (`notFound`), still reports the product as written
+  and queues one `ProductIndexingMessage` with the 12 variant IDs (`ProductIndexer::update`
+  dispatches parent/child chunks to the bus even in synchronous mode). One delete per slice
+  over all variant parents gives the ~12k messages seen during `generate`. Now sent with
+  `disable-indexing` like the product upload.
+- **Storefront (browser, both domains): usable.** Homepage 24 product boxes; category listing
+  200 in ~480 ms with 7,011 pages; product page ~430 ms (8 images, buy button, reviews);
+  variant parent from a late slice (auto_increment > 1.5M) 200 in ~510 ms with colour and
+  material groups; search "tablet" 94,731 hits in ~680 ms; Testing > CMS (7 pages) and
+  Testing > Products (simple, variant, digital, media) 200 in 200-370 ms; DE footer pages 200.
+  **Deep listing pages still fail:** `?p=500` gives a 500: OpenSearch "Result window is too
+  large, from + size must be less than or equal to: [10000] but was [12000]"
+  (`BadRequest400Exception`, known from 250k). Page 20 works.
+- **Verify passed:** 1,488,900 visible products, 85 categories, 4 promotions, features 10 pass
+  and 4 skip (6.6 lacks them), child theme with colours, both domains 200. **But verify took
+  64 min**, nearly all in the product step: `forEachVisibleProductPage` pages
+  `product_visibility` with `page` (LIMIT 500 OFFSET n), so every page rescans the offset;
+  near the end (offset ~1.38M) it did ~3,250 rows/s. Keyset paging (`id > last id`) would
+  keep each page at the 0.1 s measured at the start.
+- **Result: 500k with OpenSearch works end to end on lane 66** when the VM is not shared with
+  heavy work: upload ~56 min, reindex ~52 min (product.indexer 49 min + the rest), storefront
+  usable. Open fixes, all in the generator or verify: balance the reindex ranges by row count,
+  log range completion, keyset paging in verify, and a way around the `media.indexer` memory
+  limit for shared media (`reindexShop` cannot raise PHP's limit over the API).
+
 ### Core issue: a review write reindexes the whole product (https://github.com/shopware/shopware/issues/24401)
 
 - `ProductReviewDefinition::getParentDefinitionClass()` returns `ProductDefinition` (`:56-59`), so
