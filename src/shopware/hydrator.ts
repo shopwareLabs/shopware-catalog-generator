@@ -664,6 +664,9 @@ export class ShopwareHydrator extends ShopwareClient {
     /**
      * Delete product_property links that a product no longer has (e.g. the colour of a
      * variant parent from an older run). Links that do not exist are ignored by Shopware.
+     * Sent without indexing like the product upload: with indexing, Shopware queues a
+     * `ProductIndexingMessage` per parent's variants even for links that do not exist
+     * (~12k messages for a 500k upload), and the reindex after the processors covers it.
      */
     private async unlinkRemovedProductOptions(products: DirectProductInput[]): Promise<void> {
         const links = products.flatMap((p) =>
@@ -671,7 +674,10 @@ export class ShopwareHydrator extends ShopwareClient {
         );
         if (links.length === 0) return;
         try {
-            await this.sync([{ entity: "product_property", action: "delete", payload: links }]);
+            await this.sync(
+                [{ entity: "product_property", action: "delete", payload: links }],
+                DISABLE_INDEXING
+            );
         } catch (error) {
             logger.warn(`Could not unlink ${links.length} variant group properties`, {
                 cli: true,

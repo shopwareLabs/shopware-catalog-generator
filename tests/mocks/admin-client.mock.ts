@@ -29,7 +29,10 @@ export function createMockAdminClient(responses: Record<string, unknown> = {}): 
  * Use when tests need body inspection or multi-step dispatch logic.
  */
 export function createMockAdminClientWithInvoke(
-    invoke: (operation: string, params: { body?: unknown }) => Promise<unknown>
+    invoke: (
+        operation: string,
+        params: { body?: unknown; headers?: Record<string, string> }
+    ) => Promise<unknown>
 ): AdminApiClient {
     return {
         invoke: mock(invoke),

@@ -17,6 +17,8 @@ type SyncOp = { entity: string; action: string; payload: Array<Record<string, un
 interface MockShop {
     hydrator: ShopwareHydrator;
     syncOps: SyncOp[];
+    /** `indexing-behavior` header per synced entity ("-" when none was sent) */
+    syncIndexing: string[];
     searches: string[];
 }
 
@@ -29,10 +31,16 @@ interface ExistingShopData {
 
 function createMockShop(existing: ExistingShopData = {}): MockShop {
     const syncOps: SyncOp[] = [];
+    const syncIndexing: string[] = [];
     const searches: string[] = [];
     const client = createMockAdminClientWithInvoke(async (operation, params) => {
         if (operation.includes("_action/sync")) {
-            syncOps.push(...((params.body as SyncOp[]) ?? []));
+            const ops = (params.body as SyncOp[]) ?? [];
+            const headers = params.headers;
+            syncOps.push(...ops);
+            syncIndexing.push(
+                ...ops.map((o) => `${o.entity} ${headers?.["indexing-behavior"] ?? "-"}`)
+            );
             return {};
         }
         searches.push(operation);
@@ -58,7 +66,7 @@ function createMockShop(existing: ExistingShopData = {}): MockShop {
         return { data: { data: [] } };
     });
     const hydrator = new ShopwareHydrator(client);
-    return { hydrator, syncOps, searches };
+    return { hydrator, syncOps, syncIndexing, searches };
 }
 
 function baseProduct(overrides: Record<string, unknown> = {}): {
@@ -187,6 +195,18 @@ describe("ShopwareHydrator.hydrateEnvWithProductsDirect - removed options", () =
         expect(syncOps.indexOf(unlink as SyncOp)).toBeGreaterThan(
             syncOps.findIndex((o) => o.entity === "product")
         );
+    });
+
+    test("unlinks without indexing, like the product upload (the reindex follows)", async () => {
+        const { hydrator, syncIndexing } = createMockShop();
+
+        await hydrator.hydrateEnvWithProductsDirect(
+            [{ ...baseProduct(), removedOptionIds: ["opt-navy"] }],
+            "sc-1",
+            "nav-1"
+        );
+
+        expect(syncIndexing).toContain("product_property disable-indexing");
     });
 
     test("sends no delete when nothing was removed", async () => {
