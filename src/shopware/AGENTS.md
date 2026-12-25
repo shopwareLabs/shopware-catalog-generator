@@ -186,7 +186,7 @@ const hydrator = new DataHydrator();
 ### Indexing after an import (indexing.ts)
 
 `reindexShop(api)` reads the indexer names from `GET _action/cache_info` (registry order) and
-runs each with `POST _action/indexing/{name}` `{ offset }` until `finish: true`. Send back the
+runs them with `POST _action/indexing/{name}` `{ offset }` until `finish: true`. Send back the
 inner `response.offset.offset`: the controller wraps the posted value in `['offset' => value]`,
 and the whole object makes the indexer repeat its first batch forever. `runProcessors()` calls
 it after processor syncs sent `indexing-behavior: disable-indexing`
@@ -197,6 +197,14 @@ An iterate call that loses its connection (ECONNRESET, ECONNREFUSED) is sent aga
 same offset for about a minute (2+4+8+16+32 s), which only repeats one batch. A restarted proxy
 (sw-dev recreates its Caddy container whenever a lane starts) otherwise ended a 100k reindex
 after 17 minutes. Long indexers log a line every `INDEXING_PROGRESS_EVERY` (1,000) batches.
+
+**Skipped and failing indexers:** `SKIPPED_INDEXERS` leaves out `media.indexer`. It only rebuilds
+`media.thumbnails_ro` from thumbnail rows, which the generator never writes, and Shopware's
+`ThumbnailService` calls it itself after creating thumbnails. Its cache invalidation loads every
+product that uses a media, which exceeded 512 MB PHP memory at 1.49M product rows with shared
+images. To repair thumbnails by hand: `bin/console dal:refresh:index --only=media.indexer`. A
+failing indexer does not stop the later ones; `reindexShop()` throws at the end with every failed
+name. A lost connection (after its retries) stops the run at once.
 
 **Parallel ranges:** the indexers in `RANGED_INDEXERS` (`product.indexer`) iterate with
 LastIdQuery on `auto_increment` (50 rows per batch, the offset is the last `auto_increment`

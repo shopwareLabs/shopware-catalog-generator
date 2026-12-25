@@ -143,6 +143,16 @@ describe("logIndexingProgress", () => {
     });
 });
 
+/** Makes the iterate calls of these indexers throw */
+function failIndexers(api: MockApiHelpers, errors: Record<string, Error>): void {
+    const post = api.post.bind(api);
+    api.post = async <T>(endpoint: string, body?: unknown): Promise<T> => {
+        const error = errors[endpoint.replace("_action/indexing/", "")];
+        if (error) throw error;
+        return post<T>(endpoint, body);
+    };
+}
+
 describe("reindexShop", () => {
     test("runs every indexer of the shop one after another", async () => {
         const { api, calls } = apiWithIterations({
@@ -161,6 +171,54 @@ describe("reindexShop", () => {
             "_action/indexing/product.indexer",
             "_action/indexing/category.indexer",
         ]);
+    });
+
+    test("skips media.indexer, which an import does not need", async () => {
+        const { api, calls } = apiWithIterations({
+            "category.indexer": [],
+            "media.indexer": [],
+            "rule.indexer": [],
+        });
+
+        await reindexShop(api);
+
+        expect(calls.map((call) => call.endpoint)).toEqual([
+            "_action/indexing/category.indexer",
+            "_action/indexing/rule.indexer",
+        ]);
+    });
+
+    test("runs the later indexers after a failure and names every failed one", async () => {
+        const { api, calls } = apiWithIterations({
+            "category.indexer": [],
+            "rule.indexer": [],
+            "flow.indexer": [],
+        });
+        failIndexers(api, {
+            "category.indexer": new Error("500 out of memory"),
+            "flow.indexer": new Error("500 broken"),
+        });
+
+        await expect(reindexShop(api)).rejects.toThrow(
+            "1 of 3 indexers finished, failed: category.indexer: 500 out of memory; flow.indexer: 500 broken"
+        );
+        expect(calls.map((call) => call.endpoint)).toEqual(["_action/indexing/rule.indexer"]);
+    });
+
+    test("stops at a lost connection", async () => {
+        const { api, calls } = apiWithIterations({ "category.indexer": [], "rule.indexer": [] });
+        const wait = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void) => {
+            run();
+            return 0;
+        }) as unknown as typeof setTimeout);
+        try {
+            failIndexers(api, { "category.indexer": connectionError("ECONNREFUSED") });
+
+            await expect(reindexShop(api)).rejects.toThrow("0 of 2 indexers finished");
+            expect(calls).toEqual([]);
+        } finally {
+            wait.mockRestore();
+        }
     });
 });
 
@@ -339,7 +397,7 @@ describe("runIndexerInRanges", () => {
         // 80 batches of 50 plus the final call of the last range
         expect(run.calls).toBe(81);
         expect(rangeStarts(offsets)).toEqual([0, 1000, 2000, 3000]);
-        expect(indexed.toSorted((a, b) => a - b)).toEqual(idSpan(1, 4000));
+        expect([...indexed].sort((a, b) => a - b)).toEqual(idSpan(1, 4000));
         expect(maxInFlight()).toBe(PRODUCT_INDEX_RANGES);
         expect(warnings).toEqual([]);
     });
@@ -352,7 +410,7 @@ describe("runIndexerInRanges", () => {
         const { info } = await runSilenced(api);
 
         expect(rangeStarts(offsets)).toEqual([0, 1004, 50_999, 51_999]);
-        expect(indexed.toSorted((a, b) => a - b)).toEqual(ids);
+        expect([...indexed].sort((a, b) => a - b)).toEqual(ids);
         for (const k of [1, 2, 3]) {
             expect(info).toContainEqual(
                 expect.stringContaining(`product.indexer [${k}/4]: finished, 20 batches,`)
@@ -449,7 +507,7 @@ describe("reindexShop with a large catalog", () => {
     test("runs product.indexer in parallel ranges and the others one after another", async () => {
         const api = new MockApiHelpers();
         api.mockGetResponse("_action/cache_info", {
-            indexers: { "product.indexer": [], "category.indexer": [], "media.indexer": [] },
+            indexers: { "product.indexer": [], "category.indexer": [], "rule.indexer": [] },
         });
         const { offsets } = fakeLastIdIndexer(api, idSpan(1, 4000));
         const info = spyOn(logger, "info").mockImplementation(() => {});
@@ -459,12 +517,12 @@ describe("reindexShop with a large catalog", () => {
             expect(result.indexers.map((run) => [run.name, run.calls])).toEqual([
                 ["product.indexer", 81],
                 ["category.indexer", 1],
-                ["media.indexer", 1],
+                ["rule.indexer", 1],
             ]);
             // Every product call happens before the other indexers start, in order
             expect(offsets.slice(-2).map((entry) => entry.name)).toEqual([
                 "category.indexer",
-                "media.indexer",
+                "rule.indexer",
             ]);
         } finally {
             info.mockRestore();

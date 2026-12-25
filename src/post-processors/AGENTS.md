@@ -79,7 +79,7 @@ const cleanupResults = await cleanupProcessors(context, ["images", "reviews"]);
 
 While the batches run, `context.api.setSyncIndexing("disable-indexing")` makes every
 `_action/sync` skip indexing in the request (~70 ms instead of ~250 ms per sync, measured on
-6.6). After all batches, `runProcessors()` runs every indexer synchronously (`reindexShop()` in
+6.6). After all batches, `runProcessors()` runs the shop's indexers synchronously (`reindexShop()` in
 `src/shopware/indexing.ts`: `GET _action/cache_info`, then `POST _action/indexing/{name}` until
 `finish`), so processors must not read indexed fields (`childCount`, `categoriesRo`,
 `cheapestPrice`, ...) of rows written in the same run. A failed reindex returns an `indexing`

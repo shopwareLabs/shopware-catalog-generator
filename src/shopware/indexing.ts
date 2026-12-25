@@ -9,7 +9,7 @@
 
 import type { ShopwareApi } from "./api-helpers.js";
 
-import { logger, retryOnConnectionError } from "../utils/index.js";
+import { isConnectionError, logger, retryOnConnectionError } from "../utils/index.js";
 
 /** Header value that makes Shopware skip indexing for a write request */
 export const DISABLE_INDEXING = "disable-indexing";
@@ -44,6 +44,14 @@ export const PRODUCT_INDEX_RANGES = 4;
  * only knows auto_increment values, so there gaps count too.
  */
 export const MIN_ROWS_FOR_RANGES = 2_000;
+
+/**
+ * Indexers an import does not need. `media.indexer` only rebuilds `media.thumbnails_ro` from
+ * thumbnail rows, which the generator never writes; Shopware's thumbnail service calls it itself
+ * after creating thumbnails. Its cache invalidation loads every product that uses a media, so
+ * shared images (scaled catalogs) exceed PHP's memory limit (512 MB at 1.49M product rows).
+ */
+export const SKIPPED_INDEXERS: ReadonlySet<string> = new Set(["media.indexer"]);
 
 export interface RunIndexerOptions {
     /** First delay of the connection retry (ms), doubled per retry */
@@ -317,23 +325,40 @@ export function logIndexingProgress(name: string, calls: number, started: number
     logger.info(`  ${name}: ${calls} batches, ${seconds}s`, { cli: true });
 }
 
+/** Ranged indexers ({@link RANGED_INDEXERS}) run in parallel offset ranges, the others in one loop */
+async function runNamedIndexer(api: ShopwareApi, name: string): Promise<IndexerRun> {
+    const entity = RANGED_INDEXERS[name];
+    const run = entity ? await runIndexerInRanges(api, name, entity) : await runIndexer(api, name);
+    logger.info(`  ${name}: ${run.calls} batches, ${(run.durationMs / 1000).toFixed(1)}s`);
+    return run;
+}
+
 /**
- * Run every indexer of the shop synchronously, in registry order. Ranged indexers
- * ({@link RANGED_INDEXERS}) run in parallel offset ranges, the others in one loop.
+ * Run the indexers of the shop synchronously, in registry order, without
+ * {@link SKIPPED_INDEXERS}. A failing indexer does not stop the later ones; the error at the end
+ * names every failed one. A lost connection does stop the run: each later indexer would only
+ * wait out its own retries.
  */
 export async function reindexShop(api: ShopwareApi): Promise<ReindexResult> {
     const started = Date.now();
-    const names = await listIndexers(api);
+    const names = (await listIndexers(api)).filter((name) => !SKIPPED_INDEXERS.has(name));
     logger.info(`Indexing shop (${names.length} indexers)...`, { cli: true });
 
     const indexers: IndexerRun[] = [];
+    const failures: string[] = [];
     for (const name of names) {
-        const entity = RANGED_INDEXERS[name];
-        const run = entity
-            ? await runIndexerInRanges(api, name, entity)
-            : await runIndexer(api, name);
-        logger.info(`  ${name}: ${run.calls} batches, ${(run.durationMs / 1000).toFixed(1)}s`);
-        indexers.push(run);
+        try {
+            indexers.push(await runNamedIndexer(api, name));
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            logger.error(`  ✗ ${name}: ${message}`, { cli: true });
+            failures.push(`${name}: ${message}`);
+            if (isConnectionError(error)) break;
+        }
+    }
+    if (failures.length > 0) {
+        const done = `${indexers.length} of ${names.length} indexers finished`;
+        throw new Error(`${done}, failed: ${failures.join("; ")}`);
     }
 
     const durationMs = Date.now() - started;
