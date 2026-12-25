@@ -241,3 +241,14 @@ export async function retryOnConnectionError<T>(
         }
     }
 }
+
+/** Shopware sync errors that succeed when retried (MySQL deadlocks, lock timeouts) */
+export function isTransientShopwareSyncError(errorText: string): boolean {
+    const normalized = errorText.toLowerCase();
+    return (
+        normalized.includes("deadlock found when trying to get lock") ||
+        normalized.includes("sqlstate[40001]") ||
+        normalized.includes("savepoint doctrine_") ||
+        normalized.includes("lock wait timeout exceeded")
+    );
+}

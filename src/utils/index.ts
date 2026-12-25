@@ -34,6 +34,7 @@ export {
     countCategories,
     countProducts,
     findCategoryByName,
+    buildCategoryPathById,
     findCategoryPathById,
     flattenCategoryTree,
     flattenCategoryTreeWithPath,
@@ -91,6 +92,7 @@ export {
     getRetryAfterMs,
     isConnectionError,
     isRateLimitError,
+    isTransientShopwareSyncError,
     retryOnConnectionError,
     sleep,
     TimeoutError,
@@ -119,6 +121,6 @@ export {
     toStoreScopedName,
 } from "./strings.js";
 // UUID utilities
-export { deterministicUUID, generateAccessKey, generateUUID } from "./uuid.js";
+export { deterministicUUID, generateAccessKey, generateUUID, productNumberFor } from "./uuid.js";
 export type { SubdomainValidationResult } from "./validation.js";
 export { generateSubdomainUrl, isValidSubdomain, validateSubdomainName } from "./validation.js";

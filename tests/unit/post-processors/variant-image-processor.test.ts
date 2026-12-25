@@ -217,6 +217,50 @@ describe("VariantImageProcessor", () => {
         expect(operation(mockApi, "variantProductMedia")).toBeUndefined();
     });
 
+    test("writes galleries and covers of all products in chunks of 250 rows", async () => {
+        const [template = createTestProduct()] = BLUEPRINT.products;
+        const ids = Array.from({ length: 70 }, (_, i) => `p${i}`);
+        const mockApi = createMockApiHelpers();
+        mockApi.mockSearchResponse(
+            "product",
+            ids.map((id) => ({
+                ...PARENT,
+                id,
+                children: PARENT.children.map((child) => ({ ...child, id: `${id}-${child.id}` })),
+            }))
+        );
+        mockApi.mockSearchResponse("media", []);
+        const { context } = createTestContext({
+            blueprint: createTestBlueprint({
+                products: ids.map((id) => createTestProduct({ ...template, id })),
+            }),
+            cachedImages: new Set(ids.flatMap((id) => [...CACHED].map((k) => k.replace("p1", id)))),
+            mockApi,
+        });
+
+        const result = await VariantImageProcessor.process(context);
+
+        expect(result).toMatchObject({ processed: 70, errors: [] });
+        const sizes = (key: string) =>
+            syncBodies(mockApi).flatMap((body) => (body[key] ? [body[key].payload.length] : []));
+        // 70 products × 2 colour variants × 2 views, 70 × 2 covers
+        expect(sizes("variantProductMedia")).toEqual([250, 30]);
+        expect(sizes("variantCovers")).toEqual([140]);
+        expect(sizes("variantImageMedia")).toEqual([210]);
+    });
+
+    test("reports failed chunks instead of throwing", async () => {
+        const { context, mockApi } = setup();
+        mockApi.mockPostFailure("_action/sync", new Error("API error"));
+
+        const result = await VariantImageProcessor.process(context);
+
+        expect(result.errors).toContain(
+            "variantProductMedia failed (rows 1-4 of 4): 500 - API error"
+        );
+        expect(result.errors).toContain("variantCovers failed (rows 1-2 of 2): 500 - API error");
+    });
+
     test("cleanup deletes the variant galleries and colour images", async () => {
         const mockApi = createMockApiHelpers();
         mockApi.mockSearchResponse("product-media", [{ id: "pm-1" }, { id: "pm-2" }]);
@@ -231,5 +275,57 @@ describe("VariantImageProcessor", () => {
             { id: "pm-2" },
         ]);
         expect(operation(mockApi, "delete-media")?.payload).toEqual([{ id: "m-1" }]);
+    });
+});
+
+describe("VariantImageProcessor with shared images (blueprint scale copies)", () => {
+    const [source = createTestProduct()] = BLUEPRINT.products;
+    const copy = createTestProduct({
+        ...source,
+        id: "p1-copy",
+        name: "Wool Coat Series 0001",
+        metadata: { ...source.metadata, imageSourceId: "p1" },
+    });
+    const COPY_PARENT = {
+        ...PARENT,
+        id: "p1-copy",
+        children: [{ id: "copy-burgundy", options: [{ id: "o2", name: "Burgundy" }] }],
+    };
+
+    function setupCopies() {
+        const mockApi = createMockApiHelpers();
+        mockApi.mockSearchResponse("product", [PARENT, COPY_PARENT]);
+        mockApi.mockSearchResponse("media", []);
+        return createTestContext({
+            blueprint: createTestBlueprint({ products: [source, copy] }),
+            cachedImages: CACHED,
+            mockApi,
+        });
+    }
+
+    test("uploads each colour image once and sets the copy's galleries with it", async () => {
+        const { context, mockApi } = setupCopies();
+
+        const result = await VariantImageProcessor.process(context);
+
+        expect(result.errors).toEqual([]);
+        expect(result.processed).toBe(2);
+        expect(uploads(mockApi)).toHaveLength(3);
+        const productMedia = syncBodies(mockApi)
+            .flatMap((body) => body.variantProductMedia?.payload ?? [])
+            .filter((row) => row.productId === "copy-burgundy");
+        expect(productMedia.map((row) => row.mediaId)).toEqual([
+            variantImageMediaId("p1", "front--burgundy"),
+            variantImageMediaId("p1", "lifestyle--burgundy"),
+        ]);
+    });
+
+    test("dry run counts the copy's colour images", async () => {
+        const { context } = setupCopies();
+        context.options.dryRun = true;
+
+        const result = await VariantImageProcessor.process(context);
+
+        expect(result.processed).toBe(2);
     });
 });

@@ -57,8 +57,14 @@ interface SearchResponse<T = Record<string, unknown>> {
     data: T[];
 }
 
-/** Refresh the Admin API token when it expires within this window */
-const SESSION_REFRESH_MARGIN_MS = 30_000;
+/**
+ * Renew the Admin API token when it expires within this window. Long enough for a request
+ * that waits behind busy PHP-FPM workers (load-test runs).
+ */
+const SESSION_REFRESH_MARGIN_MS = 60_000;
+
+/** Rows per delete sync in deleteEntities (a 500k-row delete failed with a 500) */
+const DELETE_CHUNK_SIZE = 1000;
 
 /** Token getter function type */
 export type TokenGetter = () => Promise<string>;
@@ -71,6 +77,8 @@ export type TokenGetter = () => Promise<string>;
  */
 export interface ShopwareApi {
     setTokenGetter(getter: TokenGetter): void;
+    /** `indexing-behavior` header for `_action/sync` requests, null sends none */
+    setSyncIndexing(behavior: string | null): void;
     capitalizeString(s: string): string;
     searchEntities<T = Record<string, unknown>>(
         entity: string,
@@ -140,6 +148,10 @@ export class ShopwareApiHelpers implements ShopwareApi {
     private client: AdminApiClient;
     private baseURL: string;
     private customTokenGetter: TokenGetter | undefined;
+    /** Token renewal in progress, shared by parallel requests */
+    private renewal: Promise<void> | null = null;
+    /** `indexing-behavior` header sent with `_action/sync` requests */
+    private syncIndexing: string | null = null;
 
     constructor(client: AdminApiClient, baseURL: string, getAccessToken?: TokenGetter) {
         this.client = client;
@@ -152,6 +164,10 @@ export class ShopwareApiHelpers implements ShopwareApi {
      */
     setTokenGetter(getter: TokenGetter): void {
         this.customTokenGetter = getter;
+    }
+
+    setSyncIndexing(behavior: string | null): void {
+        this.syncIndexing = behavior;
     }
 
     /**
@@ -268,17 +284,13 @@ export class ShopwareApiHelpers implements ShopwareApi {
      * Batch delete entities by IDs
      */
     async deleteEntities(entity: string, ids: string[]): Promise<void> {
-        if (ids.length === 0) return;
-
-        const payload = ids.map((id) => ({ id }));
-
-        await this.syncEntities({
-            [`delete-${entity}`]: {
-                entity,
-                action: "delete",
-                payload,
-            },
-        });
+        // One sync per chunk: a single delete of 500k product_media rows failed with a 500
+        for (let start = 0; start < ids.length; start += DELETE_CHUNK_SIZE) {
+            const payload = ids.slice(start, start + DELETE_CHUNK_SIZE).map((id) => ({ id }));
+            await this.syncEntities({
+                [`delete-${entity}`]: { entity, action: "delete", payload },
+            });
+        }
     }
 
     /**
@@ -458,7 +470,7 @@ export class ShopwareApiHelpers implements ShopwareApi {
         const response = await this.send(
             "POST",
             endpoint,
-            { "Content-Type": "application/json", Accept: "application/json" },
+            this.postHeaders(endpoint),
             body ? JSON.stringify(body) : undefined,
             REPEATABLE_POST_PREFIXES.some((prefix) => endpoint.startsWith(prefix))
         );
@@ -476,6 +488,12 @@ export class ShopwareApiHelpers implements ShopwareApi {
             return (await response.json()) as T;
         }
         return (await response.text()) as T;
+    }
+
+    private postHeaders(endpoint: string): Record<string, string> {
+        const headers = { "Content-Type": "application/json", Accept: "application/json" };
+        if (!this.syncIndexing || !endpoint.startsWith("_action/sync")) return headers;
+        return { ...headers, "indexing-behavior": this.syncIndexing };
     }
 
     /**
@@ -563,14 +581,29 @@ export class ShopwareApiHelpers implements ShopwareApi {
         body?: string | Buffer,
         repeatable = true
     ): Promise<Response> {
-        const attempt = async (): Promise<Response> =>
-            fetch(`${this.baseURL}/api/${endpoint}`, {
+        let sentToken: string | undefined;
+        const attempt = async (): Promise<Response> => {
+            const auth = await this.getAuthHeadersAsync();
+            sentToken = auth.Authorization;
+            return fetch(`${this.baseURL}/api/${endpoint}`, {
                 method,
-                headers: { ...headers, ...(await this.getAuthHeadersAsync()) },
+                headers: { ...headers, ...auth },
                 body,
             });
-        if (!repeatable) return attempt();
-        return retryOnConnectionError(attempt, `${method} ${endpoint}`);
+        };
+        const sendOnce = (): Promise<Response> =>
+            repeatable ? retryOnConnectionError(attempt, `${method} ${endpoint}`) : attempt();
+
+        const response = await sendOnce();
+        if (response.status !== 401) return response;
+
+        // Shopware rejects an expired token before it runs the request, so one retry with a
+        // new token is safe for every request. Another request may have renewed it already.
+        logger.warn(`${method} ${endpoint}: token rejected (401), retrying with a new token`);
+        if (sentToken === `Bearer ${this.client.getSessionData().accessToken}`) {
+            this.expireSession();
+        }
+        return sendOnce();
     }
 
     /**
@@ -587,11 +620,30 @@ export class ShopwareApiHelpers implements ShopwareApi {
         const expiresSoon = expirationTime <= Date.now() + SESSION_REFRESH_MARGIN_MS;
         if (accessToken && !expiresSoon) return;
 
+        // Parallel requests share one renewal instead of each fetching a token
+        this.renewal ??= this.renewSession().finally(() => {
+            this.renewal = null;
+        });
+        await this.renewal;
+    }
+
+    /**
+     * The official client only renews a token that is already expired, with no margin. A
+     * token that expires in a few seconds was sent as is, and requests that waited in a busy
+     * PHP-FPM queue reached Shopware after it expired (401 in long load-test runs). Marking
+     * the session expired makes the client fetch a new token now.
+     */
+    private async renewSession(): Promise<void> {
+        this.expireSession();
         try {
             await this.client.invoke("infoShopwareVersion get /_info/version", {});
         } catch (error) {
             logger.warn("Could not establish an Admin API session", { data: error });
         }
+    }
+
+    private expireSession(): void {
+        this.client.setSessionData({ ...this.client.getSessionData(), expirationTime: 0 });
     }
 
     private async getAuthHeadersAsync(): Promise<Record<string, string>> {
@@ -703,30 +755,23 @@ export async function searchAllByFilter<T extends object>(
         }
     }
 
+    // No total count: an exact count re-runs the whole filtered query on every page
+    // (4-10 s per page at 100k products on 6.6). A short page marks the end.
     const results: T[] = [];
-    let page = 1;
-    let fetched = 0;
-    let total = Number.POSITIVE_INFINITY;
-
-    while (fetched < total) {
+    for (let page = 1; ; page++) {
         const response = await apiPost(context, `search/${entity}`, {
             filter,
             includes,
             associations,
             limit: pageSize,
             page,
-            "total-count-mode": 1,
         });
         if (!response.ok) break;
 
         const data = (await response.json()) as PagedSearchResponse<T>;
         const pageItems = data.data ?? [];
         results.push(...pageItems);
-        fetched += pageItems.length;
-        total = data.total ?? fetched;
-
         if (pageItems.length < pageSize) break;
-        page++;
     }
 
     return results;

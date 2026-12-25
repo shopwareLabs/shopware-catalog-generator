@@ -35,12 +35,15 @@ import {
     buildCategoryPath,
     CATEGORY_PATH_SEPARATOR,
     capitalizeString,
+    ConcurrencyLimiter,
     generateSubdomainUrl,
     generateUUID,
     logger,
+    productNumberFor,
     validateSubdomainName,
 } from "../utils/index.js";
 import { ShopwareClient, toCloneSource } from "./client.js";
+import { DISABLE_INDEXING } from "./indexing.js";
 
 interface SalesChannelDomainPayload {
     id: string;
@@ -157,6 +160,20 @@ function salesChannelPayload(
  * Shopware data hydrator - creates products, categories, and property groups.
  * Uses the official @shopware/api-client invoke() for all API calls.
  */
+/** Rows between two progress lines of the product upload */
+const UPLOAD_PROGRESS_EVERY = 5000;
+
+/** Progress line every 5,000 products, so large uploads do not run silently for minutes */
+/** Products per `_action/sync` request of the product upload */
+export const PRODUCT_SYNC_BATCH_SIZE = 250;
+/** Product upload requests in flight (PHP-FPM on lane 66 has 12 workers) */
+const PRODUCT_SYNC_CONCURRENCY = 4;
+
+export function logUploadProgress(done: number, total: number): void {
+    if (done === total || done % UPLOAD_PROGRESS_EVERY !== 0) return;
+    logger.info(`  Uploaded ${done} of ${total} products...`, { cli: true });
+}
+
 export class ShopwareHydrator extends ShopwareClient {
     /**
      * Create or get existing product category
@@ -569,11 +586,15 @@ export class ShopwareHydrator extends ShopwareClient {
     /**
      * Direct product creation with explicit category IDs
      * Used by the new generate flow that passes all category assignments
+     *
+     * @param onRejected - Called with the product IDs of every batch Shopware rejected
+     * @returns Number of products Shopware accepted
      */
     async hydrateEnvWithProductsDirect(
         products: DirectProductInput[],
         salesChannelId: string,
-        navigationCategoryId: string
+        navigationCategoryId: string,
+        onRejected?: (productIds: string[]) => void
     ): Promise<number> {
         if (!this.isAuthenticated()) {
             return 0;
@@ -606,23 +627,35 @@ export class ShopwareHydrator extends ShopwareClient {
         };
         const productPayload = products.map((p) => buildDirectProductPayload(p, upload));
 
-        // Sync products in batches of 50
-        const BATCH_SIZE = 50;
-        let created = 0;
-
-        for (let i = 0; i < productPayload.length; i += BATCH_SIZE) {
-            const batch = productPayload.slice(i, i + BATCH_SIZE);
-
-            try {
-                await this.sync([{ entity: "product", action: "upsert", payload: batch }]);
-                created += batch.length;
-            } catch (error) {
-                logger.apiError("_action/sync (products)", 400, {
-                    request: batch.slice(0, 2),
-                    response: error,
-                });
-            }
+        // Without indexing: the import ends with a reindex of the whole shop (runProcessors or
+        // reindexAfterUpload), so indexing in each request was the same work twice (~80% of the
+        // upload time). Batches of 250, 4 at a time: 57 -> 616 inserted products/s on lane 66.
+        const batches: Array<typeof productPayload> = [];
+        for (let i = 0; i < productPayload.length; i += PRODUCT_SYNC_BATCH_SIZE) {
+            batches.push(productPayload.slice(i, i + PRODUCT_SYNC_BATCH_SIZE));
         }
+        let created = 0;
+        let sent = 0;
+        const limiter = new ConcurrencyLimiter(PRODUCT_SYNC_CONCURRENCY);
+        await limiter.all(
+            batches.map((batch) => async () => {
+                try {
+                    await this.sync(
+                        [{ entity: "product", action: "upsert", payload: batch }],
+                        DISABLE_INDEXING
+                    );
+                    created += batch.length;
+                } catch (error) {
+                    logger.apiError("_action/sync (products)", 400, {
+                        request: batch.slice(0, 2),
+                        response: error,
+                    });
+                    onRejected?.(batch.map((p) => p.id));
+                }
+                sent += batch.length;
+                logUploadProgress(sent, productPayload.length);
+            })
+        );
 
         await this.unlinkRemovedProductOptions(products);
         return created;
@@ -631,6 +664,9 @@ export class ShopwareHydrator extends ShopwareClient {
     /**
      * Delete product_property links that a product no longer has (e.g. the colour of a
      * variant parent from an older run). Links that do not exist are ignored by Shopware.
+     * Sent without indexing like the product upload: with indexing, Shopware queues a
+     * `ProductIndexingMessage` per parent's variants even for links that do not exist
+     * (~12k messages for a 500k upload), and the reindex after the processors covers it.
      */
     private async unlinkRemovedProductOptions(products: DirectProductInput[]): Promise<void> {
         const links = products.flatMap((p) =>
@@ -638,7 +674,10 @@ export class ShopwareHydrator extends ShopwareClient {
         );
         if (links.length === 0) return;
         try {
-            await this.sync([{ entity: "product_property", action: "delete", payload: links }]);
+            await this.sync(
+                [{ entity: "product_property", action: "delete", payload: links }],
+                DISABLE_INDEXING
+            );
         } catch (error) {
             logger.warn(`Could not unlink ${links.length} variant group properties`, {
                 cli: true,
@@ -680,7 +719,7 @@ export class ShopwareHydrator extends ShopwareClient {
 
             const product: ProductSyncPayload = {
                 id: UUID,
-                productNumber: `AI-${UUID}`,
+                productNumber: productNumberFor(UUID),
                 name: p.name,
                 description: p.description,
                 stock: p.stock,
@@ -1698,7 +1737,7 @@ function buildDirectProductPayload(
 ): ProductSyncPayload {
     return {
         id: p.id,
-        productNumber: `AI-${p.id}`,
+        productNumber: productNumberFor(p.id),
         name: p.name,
         description: p.description,
         stock: p.stock,

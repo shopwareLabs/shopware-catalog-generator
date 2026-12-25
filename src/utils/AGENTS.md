@@ -274,6 +274,18 @@ const copy = cloneDeep(original); // same type as original, fully independent co
 Use this instead of `structuredClone` directly — it provides a single change point if the
 cloning strategy ever needs to be swapped (e.g. JSON round-trip fallback, validation, logging).
 
+### uuid.ts
+
+```typescript
+import { deterministicUUID, productNumberFor } from "./utils/index.js";
+
+deterministicUUID("scale:loadtest:category:abc:0"); // same seed, same 32-char hex ID
+productNumberFor(productId); // "AI-K3F9Q0ZT2M": short, stable, readable SKU
+```
+
+Product numbers are derived from the product ID (sha256, 10 base36 characters), so re-uploads
+keep the same number. Variant numbers add the option suffix (`variantProductNumber`).
+
 ## Import Pattern
 
 Always import from the index for consistency:

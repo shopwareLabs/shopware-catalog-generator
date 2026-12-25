@@ -19,7 +19,7 @@ import type {
 import { localizedFixtureText } from "../fixtures/index.js";
 import { searchAllByFilter } from "../shopware/api-helpers.js";
 import { apiPost, generateUUID, logger, toKebabCase } from "../utils/index.js";
-import { syncWithRetry } from "./processor-utils.js";
+import { syncInChunks } from "./processor-utils.js";
 
 /** Default fields of a manufacturer this generator creates */
 function newManufacturer(name: string): Manufacturer {
@@ -104,6 +104,7 @@ class ManufacturerProcessorImpl implements PostProcessor {
     readonly name = "manufacturers";
     readonly description = "Create manufacturers and assign to products";
     readonly dependsOn: string[] = []; // No dependencies
+    readonly perProduct = true;
 
     async process(context: PostProcessorContext): Promise<PostProcessorResult> {
         const { blueprint, cache, options } = context;
@@ -222,15 +223,15 @@ class ManufacturerProcessorImpl implements PostProcessor {
         }
         if (productUpdates.length === 0) return null;
 
-        const result = await syncWithRetry(context, "manufacturer assignment", {
-            updateProductManufacturers: {
-                entity: "product",
-                action: "upsert",
-                payload: productUpdates,
-            },
-        });
-        if (!result.ok)
-            return `Failed to assign manufacturers: ${result.errorText ?? result.status}`;
+        const result = await syncInChunks(
+            context,
+            "updateProductManufacturers",
+            "product",
+            "upsert",
+            productUpdates
+        );
+        if (result.errors.length > 0)
+            return `Failed to assign manufacturers: ${result.errors.join("; ")}`;
         logger.debug("Product manufacturers assigned", { data: { count: productUpdates.length } });
         return null;
     }

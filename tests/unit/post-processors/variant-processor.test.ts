@@ -11,7 +11,11 @@ import type {
     VariantConfig,
 } from "../../../src/types/index.js";
 
-import { VariantProcessor } from "../../../src/post-processors/variant-processor.js";
+import {
+    VariantProcessor,
+    variantProductNumber,
+} from "../../../src/post-processors/variant-processor.js";
+import { productNumberFor } from "../../../src/utils/index.js";
 import { createTestBlueprint, createTestProduct } from "../../helpers/blueprint-factory.js";
 import { createTestContext } from "../../helpers/post-processor-context.js";
 import { createMockApiHelpers, createMockProductMetadata } from "../../mocks/index.js";
@@ -107,6 +111,47 @@ describe("VariantProcessor", () => {
 
             expect(result.processed).toBe(1); // p1
             expect(result.skipped).toBe(0); // p2 filtered out early
+            expect(result.errors).toHaveLength(0);
+        });
+
+        test("uses the blueprint metadata when no metadata file is cached (scale copies)", async () => {
+            const sizeConfig: VariantConfig = {
+                group: "Size",
+                selectedOptions: ["S", "M"],
+                priceModifiers: {},
+            };
+            const blueprint = createTestBlueprint({
+                products: [
+                    createTestProduct({
+                        id: "copy-1",
+                        name: "Copy 1",
+                        metadata: createMockProductMetadata({
+                            isVariant: true,
+                            variantConfigs: [sizeConfig],
+                        }),
+                    }),
+                ],
+                propertyGroups: [
+                    {
+                        id: "pg-size",
+                        name: "Size",
+                        displayType: "text",
+                        options: [
+                            { id: "opt-s", name: "S" },
+                            { id: "opt-m", name: "M" },
+                        ],
+                    },
+                ],
+            });
+
+            const { context } = createTestContext({
+                blueprint,
+                metadataMap: new Map(),
+                dryRun: true,
+            });
+            const result = await VariantProcessor.process(context);
+
+            expect(result.processed).toBe(1);
             expect(result.errors).toHaveLength(0);
         });
 
@@ -265,23 +310,34 @@ describe("VariantProcessor", () => {
             ]);
 
             const mockApi = createMockApiHelpers();
-            mockApi.mockPostResponse("search/product", {
-                data: [
-                    {
-                        id: "p1",
-                        children: [
-                            { id: "child-s", options: [{ id: "opt-s" }] },
-                            { id: "child-m", options: [{ id: "opt-m" }] },
-                            { id: "child-l", options: [{ id: "opt-l" }] },
-                        ],
-                        configuratorSettings: [
-                            { id: "cs-s", optionId: "opt-s" },
-                            { id: "cs-m", optionId: "opt-m" },
-                            { id: "cs-l", optionId: "opt-l" },
-                        ],
-                    },
-                ],
-            });
+            mockApi.mockSearchResponse("product", [
+                {
+                    id: "p1",
+                    children: [
+                        { id: "child-s", options: [{ id: "opt-s" }] },
+                        { id: "child-m", options: [{ id: "opt-m" }] },
+                        { id: "child-l", options: [{ id: "opt-l" }] },
+                    ],
+                    configuratorSettings: [
+                        { id: "cs-s", optionId: "opt-s" },
+                        { id: "cs-m", optionId: "opt-m" },
+                        { id: "cs-l", optionId: "opt-l" },
+                    ],
+                },
+                {
+                    id: "p2",
+                    children: [
+                        { id: "p2-s", options: [{ id: "opt-s" }] },
+                        { id: "p2-m", options: [{ id: "opt-m" }] },
+                        { id: "p2-l", options: [{ id: "opt-l" }] },
+                    ],
+                    configuratorSettings: [
+                        { id: "p2-cs-s", optionId: "opt-s" },
+                        { id: "p2-cs-m", optionId: "opt-m" },
+                        { id: "p2-cs-l", optionId: "opt-l" },
+                    ],
+                },
+            ]);
             mockApi.mockPostResponse("search/currency", {
                 data: [{ id: "currency-eur" }],
             });
@@ -296,9 +352,7 @@ describe("VariantProcessor", () => {
             });
             const result = await VariantProcessor.process(context);
 
-            // Both products are detected as having variants due to mock returning same response
-            // This tests that the skip logic works correctly
-            expect(result.skipped).toBe(2); // Both skipped
+            expect(result.skipped).toBe(2);
             expect(result.processed).toBe(0);
             expect(result.errors).toHaveLength(0);
         });
@@ -343,21 +397,19 @@ describe("VariantProcessor", () => {
             // An interrupted run left only the Red variant and its setting, plus a
             // Green variant that is no longer in the blueprint
             const mockApi = createMockApiHelpers();
-            mockApi.mockPostResponse("search/product", {
-                data: [
-                    {
-                        id: "p1",
-                        children: [
-                            { id: "child-red", options: [{ id: "opt-red" }] },
-                            { id: "child-green", optionIds: ["opt-green"] },
-                        ],
-                        configuratorSettings: [
-                            { id: "cs-red", optionId: "opt-red" },
-                            { id: "cs-green", optionId: "opt-green" },
-                        ],
-                    },
-                ],
-            });
+            mockApi.mockSearchResponse("product", [
+                {
+                    id: "p1",
+                    children: [
+                        { id: "child-red", options: [{ id: "opt-red" }] },
+                        { id: "child-green", optionIds: ["opt-green"] },
+                    ],
+                    configuratorSettings: [
+                        { id: "cs-red", optionId: "opt-red" },
+                        { id: "cs-green", optionId: "opt-green" },
+                    ],
+                },
+            ]);
             mockApi.mockSearchResponse("currency", [{ id: "currency-eur" }]);
             mockApi.mockSyncSuccess();
 
@@ -424,22 +476,20 @@ describe("VariantProcessor", () => {
                 ],
             });
             const mockApi = createMockApiHelpers();
-            mockApi.mockPostResponse("search/product", {
-                data: [
-                    {
-                        id: "p1",
-                        children: [
-                            { id: "child-red", optionIds: ["opt-red"] },
-                            { id: "child-blue", optionIds: ["opt-blue"] },
-                        ],
-                        configuratorSettings: [
-                            { id: "cs-red", optionId: "opt-red" },
-                            { id: "cs-blue", optionId: "opt-blue" },
-                            { id: "cs-old", optionId: "opt-old" },
-                        ],
-                    },
-                ],
-            });
+            mockApi.mockSearchResponse("product", [
+                {
+                    id: "p1",
+                    children: [
+                        { id: "child-red", optionIds: ["opt-red"] },
+                        { id: "child-blue", optionIds: ["opt-blue"] },
+                    ],
+                    configuratorSettings: [
+                        { id: "cs-red", optionId: "opt-red" },
+                        { id: "cs-blue", optionId: "opt-blue" },
+                        { id: "cs-old", optionId: "opt-old" },
+                    ],
+                },
+            ]);
             mockApi.mockSyncSuccess();
             const { context } = createTestContext({
                 blueprint,
@@ -750,6 +800,76 @@ describe("VariantProcessor", () => {
             expect(result.errors).toHaveLength(0);
         });
 
+        test("gives parents with the same ID prefix and options different numbers", async () => {
+            // Load-test copies of one product share option names; IDs may share 8 chars
+            const parentIds = [
+                "d263d564aaaaaaaaaaaaaaaaaaaaaaaa",
+                "d263d564bbbbbbbbbbbbbbbbbbbbbbbb",
+            ];
+            const colorConfig: VariantConfig = {
+                group: "Color",
+                selectedOptions: ["Black", "White"],
+                priceModifiers: {},
+            };
+            const blueprint = createTestBlueprint({
+                products: parentIds.map((id) =>
+                    createTestProduct({
+                        id,
+                        name: `Copy ${id.slice(8, 9)}`,
+                        metadata: createMockProductMetadata({
+                            isVariant: true,
+                            variantConfigs: [colorConfig],
+                        }),
+                    })
+                ),
+                propertyGroups: [
+                    {
+                        id: "pg-color",
+                        name: "Color",
+                        displayType: "color",
+                        options: [
+                            { id: "opt-black", name: "Black" },
+                            { id: "opt-white", name: "White" },
+                        ],
+                    },
+                ],
+            });
+            const metadataMap = new Map<string, Partial<ProductMetadata>>(
+                parentIds.map((id) => [id, { isVariant: true, variantConfigs: [colorConfig] }])
+            );
+
+            const mockApi = createMockApiHelpers();
+            mockApi.mockPostResponse("search/property-group", { data: [] });
+            mockApi.mockPostResponse("search/product", {
+                data: parentIds.map((id) => ({ id, children: [], configuratorSettings: [] })),
+            });
+            mockApi.mockPostResponse("search/currency", { data: [{ id: "currency-eur" }] });
+            mockApi.setDefaultPostResponse({ success: true });
+            mockApi.mockSyncSuccess();
+
+            const { context } = createTestContext({
+                blueprint,
+                metadataMap,
+                dryRun: false,
+                mockApi,
+            });
+            const result = await VariantProcessor.process(context);
+
+            const productNumbers = mockApi.getCallsByEndpoint("_action/sync").flatMap((call) => {
+                const body = call.body as
+                    | Record<string, { payload: Array<{ productNumber: string }> } | undefined>
+                    | undefined;
+                return (body?.createVariants?.payload ?? []).map((v) => v.productNumber);
+            });
+
+            expect(result.errors).toHaveLength(0);
+            expect(productNumbers).toHaveLength(4);
+            expect(new Set(productNumbers).size).toBe(4);
+            for (const num of productNumbers) {
+                expect(num.length).toBeLessThanOrEqual(64);
+            }
+        });
+
         test("sends each option once when the group lists it twice", async () => {
             const colorConfig: VariantConfig = {
                 group: "Color",
@@ -906,7 +1026,7 @@ describe("VariantProcessor", () => {
             expect(result.skipped).toBe(1);
         });
 
-        test("skips products with no metadata", async () => {
+        test("skips a product without a metadata file whose group is unknown", async () => {
             const sizeConfig: VariantConfig = {
                 group: "Size",
                 selectedOptions: ["S", "M"],
@@ -932,7 +1052,7 @@ describe("VariantProcessor", () => {
             const { context } = createTestContext({ blueprint, metadataMap });
             const result = await VariantProcessor.process(context);
 
-            // Product p1 should be skipped because metadata is missing
+            // No metadata file: the blueprint metadata is used, but the Size group is unknown
             expect(result.skipped).toBe(1);
         });
     });
@@ -1393,7 +1513,7 @@ describe("VariantProcessor", () => {
             expect(result.errors).toHaveLength(0);
         });
 
-        test("creates variants when the variant check fails", async () => {
+        test("creates no variants when the variant check fails", async () => {
             const { context, mockApi } = setupVariantRun({
                 productId: "res-check-fails",
                 configs: [{ group: "Depth", selectedOptions: ["Low", "High"], priceModifiers: {} }],
@@ -1409,11 +1529,20 @@ describe("VariantProcessor", () => {
                     },
                 ],
             });
-            mockApi.mockPostFailure("search/product", new Error("product search failed"));
+            mockApi.searchEntities = async () => {
+                throw new Error("product search failed");
+            };
 
             const result = await VariantProcessor.process(context);
 
-            expect(result.processed).toBe(1);
+            expect(result.processed).toBe(0);
+            expect(result.errors).toEqual([
+                "Variant check failed for 1 products: product search failed",
+            ]);
+            const syncs = mockApi.getCallsByEndpoint("_action/sync");
+            expect(syncs.some((c) => JSON.stringify(c.body).includes("createVariants"))).toBe(
+                false
+            );
         });
 
         test("checks for existing variants with children and configurator settings", async () => {
@@ -1436,10 +1565,18 @@ describe("VariantProcessor", () => {
             await VariantProcessor.process(context);
 
             expect(mockApi.getCallsByEndpoint("search/product")[0]?.body).toEqual({
-                ids: ["res-check-body"],
-                associations: {
-                    children: { associations: { options: {} } },
-                    configuratorSettings: {},
+                _filters: [{ type: "equalsAny", field: "id", value: ["res-check-body"] }],
+                _options: {
+                    limit: 500,
+                    associations: {
+                        children: { associations: { options: {} } },
+                        configuratorSettings: {},
+                    },
+                    includes: {
+                        product: ["id", "children", "options", "configuratorSettings"],
+                        property_group_option: ["id"],
+                        product_configurator_setting: ["id", "optionId"],
+                    },
                 },
             });
         });
@@ -1467,7 +1604,7 @@ describe("VariantProcessor", () => {
             expect(result.processed).toBe(0);
             expect(result.skipped).toBe(0);
             expect(result.errors).toEqual([
-                "Failed to create variants for Product res-sync-fails: Failed to update parent product: 500",
+                "updateParent failed (rows 1-1 of 1): 500 - sync rejected",
             ]);
         });
 
@@ -1901,5 +2038,119 @@ describe("VariantProcessor", () => {
                 ).toHaveLength(1);
             });
         });
+    });
+});
+
+describe("VariantProcessor bulk writes", () => {
+    const sizeConfig: VariantConfig = {
+        group: "Size",
+        selectedOptions: ["S", "M"],
+        priceModifiers: {},
+    };
+
+    function setupMany(count: number) {
+        const ids = Array.from({ length: count }, (_, i) => `p${i}`);
+        const blueprint = createTestBlueprint({
+            products: ids.map((id) =>
+                createTestProduct({
+                    id,
+                    name: `Product ${id}`,
+                    metadata: createMockProductMetadata({
+                        isVariant: true,
+                        variantConfigs: [sizeConfig],
+                    }),
+                })
+            ),
+            propertyGroups: [
+                {
+                    id: "pg-size",
+                    name: "Size",
+                    displayType: "text",
+                    options: [
+                        { id: "opt-s", name: "S" },
+                        { id: "opt-m", name: "M" },
+                    ],
+                },
+            ],
+        });
+        const mockApi = createMockApiHelpers();
+        mockApi.mockSearchResponse(
+            "product",
+            ids.map((id) => ({ id, children: [], configuratorSettings: [] }))
+        );
+        mockApi.mockSearchResponse("currency", [{ id: "currency-eur" }]);
+        mockApi.mockSyncSuccess();
+        const { context } = createTestContext({
+            blueprint,
+            metadataMap: new Map(
+                ids.map((id) => [id, { isVariant: true, variantConfigs: [sizeConfig] }])
+            ),
+            dryRun: false,
+            mockApi,
+        });
+        return { context, mockApi };
+    }
+
+    function payloadSizes(mockApi: ReturnType<typeof createMockApiHelpers>, key: string) {
+        return mockApi.getCallsByEndpoint("_action/sync").flatMap((call) => {
+            const body = call.body as Record<string, { payload: unknown[] }> | undefined;
+            return body?.[key] ? [body[key].payload.length] : [];
+        });
+    }
+
+    test("checks existing variants in bulk and writes every step in chunks of 250 rows", async () => {
+        const { context, mockApi } = setupMany(300);
+
+        const result = await VariantProcessor.process(context);
+
+        expect(result).toMatchObject({ processed: 300, errors: [] });
+        // equalsAny with 100 IDs per search
+        expect(mockApi.getCallsByEndpoint("search/product")).toHaveLength(3);
+        expect(payloadSizes(mockApi, "updateParent")).toEqual([250, 50]);
+        expect(payloadSizes(mockApi, "createVariants")).toEqual([250, 250, 100]);
+        expect(payloadSizes(mockApi, "addVisibility")).toEqual([250, 250, 100]);
+    });
+
+    test("leaves the products of a failed chunk out of the later steps", async () => {
+        const { context, mockApi } = setupMany(300);
+        const post = mockApi.post.bind(mockApi);
+        mockApi.post = async (endpoint, body) => {
+            const rows = (body as { createVariants?: { payload: Array<{ parentId: string }> } })
+                ?.createVariants?.payload;
+            if (rows?.[0]?.parentId === "p0") throw new Error("Validation failed");
+            return post(endpoint, body);
+        };
+
+        const result = await VariantProcessor.process(context);
+
+        // The first chunk holds the two variants of p0 ... p124
+        expect(result.processed).toBe(175);
+        expect(result.errors).toEqual([
+            "createVariants failed (rows 1-250 of 600): 500 - Validation failed",
+        ]);
+        expect(payloadSizes(mockApi, "addVisibility")).toEqual([250, 100]);
+    });
+});
+
+describe("variantProductNumber", () => {
+    test("is the parent number plus the option names", () => {
+        const combo = [
+            { id: "o1", name: "Space Gray" },
+            { id: "o2", name: "256GB" },
+        ];
+        expect(variantProductNumber("p1", combo)).toBe(
+            `${productNumberFor("p1")}-space-gray-256gb`
+        );
+    });
+
+    test("cuts long option names and keeps them unique with a hash", () => {
+        const long = (name: string) => [
+            { id: name, name: `${"Very Long Option Name ".repeat(3)}${name}` },
+        ];
+        const a = variantProductNumber("p1", long("A"));
+        const b = variantProductNumber("p1", long("B"));
+        expect(a.length).toBeLessThanOrEqual(64);
+        expect(a).not.toBe(b);
+        expect(a.startsWith(productNumberFor("p1"))).toBe(true);
     });
 });

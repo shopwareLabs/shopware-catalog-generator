@@ -17,11 +17,23 @@ import type {
     PostProcessorResult,
 } from "./index.js";
 
-import { getAllSalesChannelProductIds, searchAllByEqualsAny } from "../shopware/api-helpers.js";
+import {
+    getAllSalesChannelProductIds,
+    searchAllByEqualsAny,
+    searchAllByFilter,
+} from "../shopware/api-helpers.js";
 import { generateUUID, logger } from "../utils/index.js";
+import { errorMessage, syncOwnedRows } from "./processor-utils.js";
 
 const CROSS_SELLING_NAME = "Similar Products";
 const STREAM_PREFIX = "cross-sell";
+/** `cross-sell-<categoryId>`: only names this processor writes, never a stream someone named alike */
+const CATEGORY_STREAM_NAME = /^cross-sell-([0-9a-f]{32})$/;
+
+interface CategoryStream {
+    id: string;
+    name: string;
+}
 
 /** Existing Shopware data the processor reuses */
 interface ExistingCrossSelling {
@@ -33,16 +45,21 @@ interface ExistingCrossSelling {
 interface CategoryOutcome {
     processed: number;
     skipped: number;
-    error?: string;
+}
+
+/** What one category needs: its stream (new or existing) and the products without cross-selling */
+interface CategoryPlan {
+    categoryId: string;
+    productIds: string[];
+    streamId: string;
+    /** Set when the stream does not exist yet */
+    newStream?: Record<string, unknown>;
+    newProductIds: string[];
 }
 
 interface CrossSellingEntry {
     id: string;
     productStreamId?: string;
-}
-
-function errorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }
 
 /** Product IDs grouped by primary category, in blueprint order */
@@ -100,10 +117,139 @@ function referencedStreamIds(crossSellings: CrossSellingEntry[]): string[] {
     return [...new Set(streamIds)];
 }
 
+/** Category ID in a `cross-sell-<categoryId>` stream name, undefined for any other name */
+function streamCategoryId(name: string): string | undefined {
+    return CATEGORY_STREAM_NAME.exec(name)?.[1];
+}
+
+/** Every category stream of this processor, of all stores (all pages) */
+async function loadCategoryStreams(context: PostProcessorContext): Promise<CategoryStream[]> {
+    return searchAllByFilter<CategoryStream>(
+        context,
+        "product-stream",
+        [{ type: "prefix", field: "name", value: STREAM_PREFIX }],
+        { includes: { product_stream: ["id", "name"] } }
+    );
+}
+
+/**
+ * Category streams whose category no longer exists in Shopware. Left behind when a store's
+ * products (and with them their cross-selling entries) were deleted before its streams.
+ */
+async function findOrphanedStreams(
+    context: PostProcessorContext,
+    streams: CategoryStream[]
+): Promise<CategoryStream[]> {
+    const withCategory = streams.flatMap((stream) => {
+        const categoryId = streamCategoryId(stream.name);
+        return categoryId ? [{ stream, categoryId }] : [];
+    });
+    if (withCategory.length === 0) return [];
+
+    const categoryIds = [...new Set(withCategory.map((s) => s.categoryId))];
+    const existing = await searchAllByEqualsAny<{ id: string }>(
+        context,
+        "category",
+        "id",
+        categoryIds,
+        { includes: { category: ["id"] } }
+    );
+    const existingIds = new Set(existing.map((category) => category.id));
+    return withCategory.filter((s) => !existingIds.has(s.categoryId)).map((s) => s.stream);
+}
+
+/** Category streams of this store: its products' primary categories */
+function ownCategoryStreams(
+    context: PostProcessorContext,
+    streams: CategoryStream[]
+): CategoryStream[] {
+    const ownCategoryIds = new Set(context.blueprint.products.map((p) => p.primaryCategoryId));
+    return streams.filter((stream) => {
+        const categoryId = streamCategoryId(stream.name);
+        return categoryId !== undefined && ownCategoryIds.has(categoryId);
+    });
+}
+
+/**
+ * Stream and cross-selling rows of one category. Categories with fewer than two products
+ * get nothing (no similar products to show).
+ */
+function planCategory(
+    categoryId: string,
+    productIds: string[],
+    existing: ExistingCrossSelling
+): CategoryPlan {
+    const streamName = `${STREAM_PREFIX}-${categoryId}`;
+    const existingId = existing.streams.get(streamName);
+    const streamId = existingId ?? generateUUID();
+    if (productIds.length < 2) return { categoryId, productIds, streamId, newProductIds: [] };
+    const newProductIds = productIds.filter((id) => !existing.productsWithCrossSelling.has(id));
+    const needsStream = !existingId && newProductIds.length > 0;
+    return {
+        categoryId,
+        productIds,
+        streamId,
+        newProductIds,
+        ...(needsStream && { newStream: categoryStreamPayload(streamId, streamName, categoryId) }),
+    };
+}
+
+/**
+ * Write the new streams, then the cross-selling entries that point at them, both in chunks.
+ * Returns the IDs of categories whose rows failed.
+ */
+async function writeCategoryPlans(
+    context: PostProcessorContext,
+    plans: CategoryPlan[],
+    errors: string[]
+): Promise<Set<string>> {
+    const failed = new Set<string>();
+    const streams = plans.flatMap((p) =>
+        p.newStream ? [{ ownerId: p.categoryId, row: p.newStream }] : []
+    );
+    await syncOwnedRows(
+        context,
+        "createStreams",
+        "product_stream",
+        "upsert",
+        streams,
+        failed,
+        errors
+    );
+    const crossSellings = plans.flatMap((p) =>
+        p.newProductIds.map((id) => ({
+            ownerId: p.categoryId,
+            row: crossSellingPayload(id, p.streamId),
+        }))
+    );
+    await syncOwnedRows(
+        context,
+        "createCrossSelling",
+        "product_cross_selling",
+        "upsert",
+        crossSellings,
+        failed,
+        errors
+    );
+    return failed;
+}
+
+/** Streams written in this run (categories whose rows did not fail) */
+function countNewStreams(plans: CategoryPlan[], failed: Set<string>): number {
+    return plans.filter((p) => p.newStream && !failed.has(p.categoryId)).length;
+}
+
+function categoryOutcome(plan: CategoryPlan, failed: Set<string>): CategoryOutcome {
+    if (failed.has(plan.categoryId)) return { processed: 0, skipped: 0 };
+    const processed = plan.newProductIds.length;
+    return { processed, skipped: plan.productIds.length - processed };
+}
+
 class CrossSellingProcessorImpl implements PostProcessor {
     readonly name = "cross-selling";
     readonly description = "Create product cross-selling relationships via category streams";
     readonly dependsOn: string[] = [];
+    readonly perProduct = true;
 
     async process(context: PostProcessorContext): Promise<PostProcessorResult> {
         const { blueprint, options } = context;
@@ -132,17 +278,17 @@ class CrossSellingProcessorImpl implements PostProcessor {
             productsWithCrossSelling: await this.findProductsWithCrossSelling(context),
         };
 
-        const outcomes: CategoryOutcome[] = [];
-        for (const [categoryId, productIds] of productsByCategory) {
-            outcomes.push(await this.processCategory(context, categoryId, productIds, existing));
-        }
-
+        const plans = [...productsByCategory].map(([categoryId, productIds]) =>
+            planCategory(categoryId, productIds, existing)
+        );
+        const errors: string[] = [];
+        const failed = await writeCategoryPlans(context, plans, errors);
+        const outcomes = plans.map((plan) => categoryOutcome(plan, failed));
         const processed = outcomes.reduce((sum, o) => sum + o.processed, 0);
         const skipped = outcomes.reduce((sum, o) => sum + o.skipped, 0);
-        const errors = outcomes.flatMap((o) => (o.error ? [o.error] : []));
 
         logger.info(
-            `    Created ${productsByCategory.size} streams, cross-selling for ${processed} products`,
+            `    Created ${countNewStreams(plans, failed)} streams, cross-selling for ${processed} products`,
             { cli: true }
         );
 
@@ -155,70 +301,6 @@ class CrossSellingProcessorImpl implements PostProcessor {
         errors: string[]
     ): PostProcessorResult {
         return { name: this.name, processed, skipped, errors, durationMs: 0 };
-    }
-
-    /** Create the category stream (if needed) and cross-selling for products without one */
-    private async processCategory(
-        context: PostProcessorContext,
-        categoryId: string,
-        productIds: string[],
-        existing: ExistingCrossSelling
-    ): Promise<CategoryOutcome> {
-        if (productIds.length < 2) {
-            return { processed: 0, skipped: productIds.length };
-        }
-
-        try {
-            const streamId = await this.ensureCategoryStream(context, categoryId, existing.streams);
-
-            // Only create cross-selling for products that don't already have one
-            const newProductIds = productIds.filter(
-                (id) => !existing.productsWithCrossSelling.has(id)
-            );
-            if (newProductIds.length === 0) {
-                return { processed: 0, skipped: productIds.length };
-            }
-
-            await context.api.syncEntities({
-                [`create-cross-selling-${categoryId}`]: {
-                    entity: "product_cross_selling",
-                    action: "upsert",
-                    payload: newProductIds.map((id) => crossSellingPayload(id, streamId)),
-                },
-            });
-
-            return {
-                processed: newProductIds.length,
-                skipped: productIds.length - newProductIds.length,
-            };
-        } catch (error) {
-            return {
-                processed: 0,
-                skipped: 0,
-                error: `Failed for category ${categoryId}: ${errorMessage(error)}`,
-            };
-        }
-    }
-
-    /** Reuse the existing stream of the category or create a new one. Returns its ID */
-    private async ensureCategoryStream(
-        context: PostProcessorContext,
-        categoryId: string,
-        existingStreams: Map<string, string>
-    ): Promise<string> {
-        const streamName = `${STREAM_PREFIX}-${categoryId}`;
-        const existingId = existingStreams.get(streamName);
-        if (existingId) return existingId;
-
-        const streamId = generateUUID();
-        await context.api.syncEntities({
-            [`create-stream-${categoryId}`]: {
-                entity: "product_stream",
-                action: "upsert",
-                payload: [categoryStreamPayload(streamId, streamName, categoryId)],
-            },
-        });
-        return streamId;
     }
 
     async cleanup(context: PostProcessorContext): Promise<PostProcessorCleanupResult> {
@@ -250,15 +332,45 @@ class CrossSellingProcessorImpl implements PostProcessor {
         return { name: this.name, deleted, errors, durationMs: 0 };
     }
 
-    /** Delete the cross-selling entries of the SalesChannel's products, then their streams */
+    /**
+     * Delete the cross-selling entries of the SalesChannel's products, then their streams, the
+     * streams of the store's categories and the streams of categories that no longer exist.
+     * The streams go even when the entries are already gone: deleting the products (core
+     * cleanup) cascades to their cross-selling entries, so they no longer point at the streams.
+     */
     private async deleteSalesChannelCrossSelling(
         context: PostProcessorContext,
         progress: { deleted: number }
     ): Promise<void> {
+        const referenced = await this.deleteCrossSellingEntries(context, progress);
+        const streams = await loadCategoryStreams(context);
+        const orphaned = await findOrphanedStreams(context, streams);
+        const streamIds = [
+            ...new Set([
+                ...referenced,
+                ...ownCategoryStreams(context, streams).map((s) => s.id),
+                ...orphaned.map((s) => s.id),
+            ]),
+        ];
+        if (streamIds.length === 0) return;
+
+        await context.api.deleteEntities("product_stream", streamIds);
+        progress.deleted += streamIds.length;
+        logger.info(
+            `    Deleted ${streamIds.length} product streams (${orphaned.length} of deleted categories)`,
+            { cli: true }
+        );
+    }
+
+    /** Delete the cross-selling entries of the SalesChannel's products, return their stream IDs */
+    private async deleteCrossSellingEntries(
+        context: PostProcessorContext,
+        progress: { deleted: number }
+    ): Promise<string[]> {
         const productIds = await getAllSalesChannelProductIds(context);
         if (productIds.length === 0) {
             logger.info("    No products found in SalesChannel", { cli: true });
-            return;
+            return [];
         }
 
         const crossSellings = await searchAllByEqualsAny<CrossSellingEntry>(
@@ -270,7 +382,7 @@ class CrossSellingProcessorImpl implements PostProcessor {
         );
         if (crossSellings.length === 0) {
             logger.info("    No cross-selling entries found", { cli: true });
-            return;
+            return [];
         }
 
         // Delete cross-selling entries first (they reference streams)
@@ -278,26 +390,45 @@ class CrossSellingProcessorImpl implements PostProcessor {
         await context.api.deleteEntities("product_cross_selling", crossSellingIds);
         progress.deleted += crossSellingIds.length;
         logger.info(`    Deleted ${crossSellingIds.length} cross-selling entries`, { cli: true });
-
-        const streamIds = referencedStreamIds(crossSellings);
-        if (streamIds.length === 0) return;
-
-        await context.api.deleteEntities("product_stream", streamIds);
-        progress.deleted += streamIds.length;
-        logger.info(`    Deleted ${streamIds.length} product streams`, { cli: true });
+        return referencedStreamIds(crossSellings);
     }
 
-    /** Find existing product streams created by this processor (name -> id) */
+    /**
+     * Find existing product streams created by this processor (name -> id). Streams of
+     * categories that no longer exist are deleted first: Shopware's ProductStreamUpdater
+     * searches every stream for each indexed product batch, so leftovers slow every import.
+     */
     private async findExistingStreams(context: PostProcessorContext): Promise<Map<string, string>> {
+        let streams: CategoryStream[];
         try {
-            const streams = await context.api.searchEntities<{ id: string; name: string }>(
-                "product-stream",
-                [{ type: "prefix", field: "name", value: STREAM_PREFIX }],
-                { includes: { product_stream: ["id", "name"] }, limit: 500 }
-            );
-            return new Map(streams.map((s) => [s.name, s.id]));
+            // All pages: a large catalog has more category streams than one page holds
+            streams = await loadCategoryStreams(context);
         } catch {
             return new Map();
+        }
+        const deleted = await this.deleteOrphanedStreams(context, streams);
+        const kept = streams.filter((s) => !deleted.has(s.id));
+        return new Map(kept.map((s) => [s.name, s.id]));
+    }
+
+    /** Delete the streams of deleted categories, return their IDs (none when it fails) */
+    private async deleteOrphanedStreams(
+        context: PostProcessorContext,
+        streams: CategoryStream[]
+    ): Promise<Set<string>> {
+        try {
+            const orphanedIds = (await findOrphanedStreams(context, streams)).map((s) => s.id);
+            if (orphanedIds.length === 0) return new Set();
+            await context.api.deleteEntities("product_stream", orphanedIds);
+            logger.info(`    Deleted ${orphanedIds.length} product streams of deleted categories`, {
+                cli: true,
+            });
+            return new Set(orphanedIds);
+        } catch (error) {
+            logger.warn(`    Could not delete orphaned product streams: ${errorMessage(error)}`, {
+                cli: true,
+            });
+            return new Set();
         }
     }
 

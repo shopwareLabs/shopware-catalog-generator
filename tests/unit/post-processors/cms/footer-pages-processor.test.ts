@@ -34,6 +34,8 @@ interface MockDb {
     categories: CategoryRow[];
     cmsPages: CmsPageRow[];
     salesChannels: SalesChannelRow[];
+    /** sales_channel rows written (each one makes Shopware queue a full reindex) */
+    salesChannelWrites?: number;
 }
 
 /**
@@ -141,6 +143,7 @@ class FooterMockApiHelpers extends MockApiHelpers {
 
                 if (op.entity === "sales_channel" && op.action === "upsert") {
                     for (const payload of op.payload) {
+                        this.db.salesChannelWrites = (this.db.salesChannelWrites ?? 0) + 1;
                         const id = String(payload.id);
                         const existing = this.db.salesChannels.find((s) => s.id === id);
                         if (!existing) continue;
@@ -282,6 +285,18 @@ describe("FooterPagesProcessor", () => {
 
         expect(db.categories.length).toBe(categoryCount);
         expect(db.cmsPages.length).toBe(pageCount);
+    });
+
+    test("does not write SalesChannels whose footer and service roots are already set", async () => {
+        const db = createDb();
+        const context = createContext(db, false);
+
+        await FooterPagesProcessor.process(context);
+        const writes = db.salesChannelWrites ?? 0;
+        await FooterPagesProcessor.process(context);
+
+        expect(writes).toBe(db.salesChannels.length);
+        expect(db.salesChannelWrites).toBe(writes);
     });
 
     test("cleanup keeps shared roots when other sales channels still reference them", async () => {

@@ -50,7 +50,7 @@ describe("TranslationProcessor", () => {
         const { context, mockApi } = createContext();
         const result = await TranslationProcessor.process(context);
         expect(result).toMatchObject({ processed: 0, skipped: 1, errors: [] });
-        expect(mockApi.syncEntitiesMock).not.toHaveBeenCalled();
+        expect(mockApi.getCallsByEndpoint("_action/sync")).toHaveLength(0);
     });
 
     test("writes product translations for the German language", async () => {
@@ -77,7 +77,7 @@ describe("TranslationProcessor", () => {
         const result = await TranslationProcessor.process(context);
 
         expect(result).toMatchObject({ processed: 0, skipped: 1 });
-        expect(mockApi.syncEntitiesMock).not.toHaveBeenCalled();
+        expect(mockApi.getCallsByEndpoint("_action/sync")).toHaveLength(0);
     });
 
     test("dry run counts records without writing", async () => {
@@ -87,17 +87,20 @@ describe("TranslationProcessor", () => {
         const result = await TranslationProcessor.process(context);
 
         expect(result.processed).toBe(1);
-        expect(mockApi.syncEntitiesMock).not.toHaveBeenCalled();
+        expect(mockApi.getCallsByEndpoint("_action/sync")).toHaveLength(0);
     });
 
     test("reports a failed sync as an error", async () => {
         const { context, mockApi, mockCache } = createContext();
         mockCache.translations.set("de-DE", germanFile);
-        mockApi.mockSyncFailure(new Error("boom"));
+        mockApi.mockPostFailure("_action/sync", new Error("boom"));
 
         const result = await TranslationProcessor.process(context);
 
-        expect(result.errors).toEqual(["Failed to write translations: boom"]);
+        expect(result.errors[0]).toBe(
+            "Failed to write translations (translate-product-0): 500 - boom"
+        );
+        expect(result.processed).toBe(0);
     });
 
     test("translates units, promotions, product images and footer categories", async () => {
@@ -128,8 +131,10 @@ describe("TranslationProcessor", () => {
         const result = await TranslationProcessor.process(context);
 
         expect(result.errors).toEqual([]);
-        const [sync] = mockApi.getCallsByEndpoint("_action/sync");
-        expect(sync?.body).toMatchObject({
+        // One sync per operation
+        const syncs = mockApi.getCallsByEndpoint("_action/sync");
+        expect(syncs.every((c) => Object.keys(c.body ?? {}).length === 1)).toBe(true);
+        expect(Object.assign({}, ...syncs.map((c) => c.body))).toMatchObject({
             "translate-unit-0": {
                 payload: [{ id: "unit-pc", translations: { "lang-de": { name: "Stück" } } }],
             },

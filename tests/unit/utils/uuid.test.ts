@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { generateUUID, generateAccessKey } from "../../../src/utils/uuid.js";
+import {
+    deterministicUUID,
+    generateAccessKey,
+    generateUUID,
+    productNumberFor,
+} from "../../../src/utils/uuid.js";
 
 describe("UUID Utilities", () => {
     describe("generateUUID", () => {
@@ -41,5 +46,21 @@ describe("UUID Utilities", () => {
             }
             expect(keys.size).toBe(100);
         });
+    });
+});
+
+describe("productNumberFor", () => {
+    test("is a short, stable SKU per product ID", () => {
+        const id = "6983876ffa958570074dbbb3f42df4da";
+        expect(productNumberFor(id)).toMatch(/^AI-[0-9A-Z]{10}$/);
+        expect(productNumberFor(id)).toBe(productNumberFor(id));
+        expect(productNumberFor(id)).not.toBe(productNumberFor("c3d0f9983a2422ff7165803e7bdd7213"));
+    });
+
+    test("has no collisions across 100k product IDs", () => {
+        const numbers = new Set(
+            Array.from({ length: 100_000 }, (_, i) => productNumberFor(deterministicUUID(`p${i}`)))
+        );
+        expect(numbers.size).toBe(100_000);
     });
 });

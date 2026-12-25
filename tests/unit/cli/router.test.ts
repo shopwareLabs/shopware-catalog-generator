@@ -8,6 +8,7 @@ import {
     blueprintFix,
     blueprintHydrate,
     blueprintInspire,
+    blueprintScale,
     blueprintTranslate,
 } from "../../../src/cli/blueprint.js";
 import { generate, processCommand } from "../../../src/cli/generate.js";
@@ -37,6 +38,7 @@ describe("resolveCommand", () => {
         expect(runOf("blueprint", "fix")).toBe(blueprintFix);
         expect(runOf("blueprint", "inspire")).toBe(blueprintInspire);
         expect(runOf("blueprint", "translate")).toBe(blueprintTranslate);
+        expect(runOf("blueprint", "scale")).toBe(blueprintScale);
     });
 
     test("routes image fix and template metadata", () => {
@@ -48,7 +50,7 @@ describe("resolveCommand", () => {
         expect(resolveCommand({ command: "blueprint" })).toEqual({
             kind: "missing-subcommand",
             message:
-                "blueprint requires subcommand: create, estimate, hydrate, translate, fix, or inspire",
+                "blueprint requires subcommand: create, estimate, hydrate, translate, fix, inspire, or scale",
         });
         expect(resolveCommand({ command: "image", subcommand: "create" })).toEqual({
             kind: "missing-subcommand",

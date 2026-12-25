@@ -16,10 +16,10 @@
 import { writeFileSync } from "node:fs";
 
 import type { AdminApiClient, Schemas } from "../../src/shopware/admin-client.js";
-import type { SearchResult } from "../../src/shopware/api-types.js";
 import type { StorefrontDomainCheck } from "../../src/shopware/index.js";
 import type { FeatureCheckContext, FeatureCheckResult } from "./checks/index.js";
 
+import { catalogProductCount } from "../../src/blueprint/scale.js";
 import { createCacheFromEnv } from "../../src/cache.js";
 import {
     collectDomainUrls,
@@ -31,34 +31,13 @@ import {
 } from "../../src/shopware/index.js";
 import { countCategories, isPlaceholder } from "../../src/utils/index.js";
 import { FEATURE_CHECKS, formatFeatureCheck, runFeatureChecks } from "./checks/index.js";
-
-/**
- * Typed search helper for E2E tests.
- * Uses the frontends pattern: destructure { data } from invoke(), then narrow with SearchResult.
- */
-async function search<T>(
-    client: AdminApiClient,
-    operation: string,
-    body: Record<string, unknown>
-): Promise<{ data: T[]; total: number }> {
-    const { data } = await client.invoke(operation as never, { body } as never);
-    const response = data as SearchResult<T>;
-    return {
-        data: response.data ?? [],
-        total: response.total ?? 0,
-    };
-}
-
-interface ProductFieldCounts {
-    withListPrice: number;
-    withTopseller: number;
-    withShippingFree: number;
-    withDeliveryTime: number;
-    withWeight: number;
-    withEan: number;
-    withMetaTitle: number;
-    withTieredPricing: number;
-}
+import { forEachPage, search } from "./paging.js";
+import {
+    emptyFieldCounts,
+    tallyProducts,
+    type ProductFieldCounts,
+    type ProductTally,
+} from "./product-tally.js";
 
 interface VerificationResult {
     salesChannel: { found: boolean; id?: string; navigationCategoryId?: string };
@@ -107,16 +86,7 @@ async function verifyGeneration(
         salesChannel: { found: false },
         categories: { count: 0, expected: expected.categories, placeholders: [] },
         products: { count: 0, expected: expected.products, placeholders: [] },
-        productFields: {
-            withListPrice: 0,
-            withTopseller: 0,
-            withShippingFree: 0,
-            withDeliveryTime: 0,
-            withWeight: 0,
-            withEan: 0,
-            withMetaTitle: 0,
-            withTieredPricing: 0,
-        },
+        productFields: emptyFieldCounts(),
         propertyGroups: { count: 0, productsWithProperties: 0 },
         manufacturers: { count: 0 },
         images: { productsWithImages: 0, totalProducts: 0 },
@@ -185,11 +155,10 @@ async function verifyGeneration(
     // Verify categories
     console.log(`Verifying categories...`);
     try {
-        const categoryResponse = await search<Schemas["Category"]>(
+        result.categories.count = await forEachPage<Schemas["Category"]>(
             client,
             "searchCategory post /search/category",
             {
-                limit: 500,
                 filter: [
                     {
                         type: "contains",
@@ -197,18 +166,13 @@ async function verifyGeneration(
                         value: salesChannel.navigationCategoryId,
                     },
                 ],
+            },
+            (rows) => {
+                const names = rows.map((cat) => cat.name ?? "");
+                result.categories.placeholders.push(...names.filter(isPlaceholder));
             }
         );
-
-        result.categories.count = categoryResponse.total;
         console.log(`  Found ${result.categories.count} categories under root`);
-
-        for (const cat of categoryResponse.data) {
-            const name = cat.name ?? "";
-            if (isPlaceholder(name)) {
-                result.categories.placeholders.push(name);
-            }
-        }
 
         if (result.categories.count < result.categories.expected) {
             result.errors.push(
@@ -237,31 +201,13 @@ async function verifyGeneration(
 
     // Verify products
     console.log(`Verifying products...`);
+    let tally: ProductTally | null = null;
     try {
-        const productResponse = await search<Schemas["Product"]>(
-            client,
-            "searchProduct post /search/product",
-            {
-                limit: 500,
-                filter: [
-                    {
-                        type: "equals",
-                        field: "visibilities.salesChannelId",
-                        value: salesChannel.id,
-                    },
-                ],
-            }
-        );
-
-        result.products.count = productResponse.total;
+        tally = await tallyProducts(client, salesChannel.id);
+        result.products.count = tally.total;
+        result.products.placeholders = tally.placeholders;
+        result.productFields = tally.fields;
         console.log(`  Found ${result.products.count} products in SalesChannel`);
-
-        for (const prod of productResponse.data) {
-            const name = prod.name ?? "";
-            if (isPlaceholder(name)) {
-                result.products.placeholders.push(name);
-            }
-        }
 
         if (result.products.count < result.products.expected) {
             result.errors.push(
@@ -287,51 +233,9 @@ async function verifyGeneration(
     }
 
     // Verify product detail fields (prices, flags, dimensions, identifiers, SEO)
-    console.log(`Verifying product detail fields...`);
-    try {
-        interface ProductFieldsRow {
-            id?: string;
-            price?: Array<{ listPrice?: unknown }>;
-            prices?: Array<{ quantityStart?: number }>;
-            markAsTopseller?: boolean;
-            shippingFree?: boolean;
-            deliveryTimeId?: string;
-            weight?: number;
-            ean?: string;
-            metaTitle?: string;
-        }
-
-        const fieldsResponse = await search<ProductFieldsRow>(
-            client,
-            "searchProduct post /search/product",
-            {
-                limit: 500,
-                filter: [
-                    {
-                        type: "equals",
-                        field: "visibilities.salesChannelId",
-                        value: salesChannel.id,
-                    },
-                ],
-                associations: {
-                    prices: {},
-                },
-            }
-        );
-
-        const counts = result.productFields;
-        for (const p of fieldsResponse.data) {
-            const priceEntry = p.price?.[0];
-            if (priceEntry?.listPrice) counts.withListPrice++;
-            if (p.prices && p.prices.length > 1) counts.withTieredPricing++;
-            if (p.markAsTopseller) counts.withTopseller++;
-            if (p.shippingFree) counts.withShippingFree++;
-            if (p.deliveryTimeId) counts.withDeliveryTime++;
-            if (p.weight && p.weight > 0) counts.withWeight++;
-            if (p.ean) counts.withEan++;
-            if (p.metaTitle) counts.withMetaTitle++;
-        }
-
+    if (tally) {
+        console.log(`Verifying product detail fields...`);
+        const counts = tally.fields;
         console.log(
             `  Sale prices: ${counts.withListPrice}, Topseller: ${counts.withTopseller}, ShippingFree: ${counts.withShippingFree}, TieredPricing: ${counts.withTieredPricing}`
         );
@@ -350,7 +254,7 @@ async function verifyGeneration(
                 result.errors.push(`Expected all products to have ${field}, found 0`);
                 console.log(`  ✗ No products with ${field}`);
             } else {
-                console.log(`  ✓ ${field}: ${count}/${fieldsResponse.total}`);
+                console.log(`  ✓ ${field}: ${count}/${tally.total}`);
             }
         }
 
@@ -376,27 +280,19 @@ async function verifyGeneration(
                 `  ⚠ No products with deliveryTime (Shopware may have no delivery_time entities)`
             );
         } else {
-            console.log(`  ✓ deliveryTime: ${counts.withDeliveryTime}/${fieldsResponse.total}`);
+            console.log(`  ✓ deliveryTime: ${counts.withDeliveryTime}/${tally.total}`);
         }
-    } catch (error) {
-        console.log(
-            `  ✗ Product fields query failed: ${error instanceof Error ? error.message : String(error)}`
-        );
-        result.errors.push(
-            `Product fields query failed: ${error instanceof Error ? error.message : String(error)}`
-        );
     }
 
     // Verify manufacturers
     console.log(`Verifying manufacturers...`);
     try {
-        const manufacturerResponse = await search<Schemas["ProductManufacturer"]>(
+        result.manufacturers.count = await forEachPage<Schemas["ProductManufacturer"]>(
             client,
             "searchProductManufacturer post /search/product-manufacturer",
-            { limit: 500 }
+            {},
+            () => {}
         );
-
-        result.manufacturers.count = manufacturerResponse.total;
         console.log(`  ✓ Manufacturers: ${result.manufacturers.count}`);
     } catch (error) {
         console.log(
@@ -407,22 +303,19 @@ async function verifyGeneration(
     // Verify property groups
     console.log(`Verifying property groups...`);
     try {
-        const propertyResponse = await search<Schemas["PropertyGroup"]>(
+        const colorGroups: Array<Schemas["PropertyGroup"]> = [];
+        result.propertyGroups.count = await forEachPage<Schemas["PropertyGroup"]>(
             client,
             "searchPropertyGroup post /search/property-group",
-            {
-                limit: 500,
-                associations: { options: {} },
+            { associations: { options: {} } },
+            (rows) => {
+                colorGroups.push(...rows.filter((g) => (g.name ?? "").toLowerCase() === "color"));
             }
         );
-
-        result.propertyGroups.count = propertyResponse.total;
         console.log(`  ✓ Property groups: ${result.propertyGroups.count}`);
 
         // Verify Color property group
-        const colorGroup = propertyResponse.data.find(
-            (g) => (g.name ?? "").toLowerCase() === "color"
-        );
+        const colorGroup = colorGroups[0];
         if (colorGroup) {
             if (colorGroup.displayType !== "color") {
                 result.errors.push(
@@ -468,28 +361,10 @@ async function verifyGeneration(
             }
         }
 
-        // Check products with properties
-        const productsWithPropsResponse = await search<Schemas["Product"]>(
-            client,
-            "searchProduct post /search/product",
-            {
-                limit: 500,
-                filter: [
-                    {
-                        type: "equals",
-                        field: "visibilities.salesChannelId",
-                        value: salesChannel.id,
-                    },
-                ],
-                associations: { properties: {} },
-            }
-        );
-
-        const productsWithProps = productsWithPropsResponse.data.filter(
-            (p) => p.properties && p.properties.length > 0
-        ).length;
-        result.propertyGroups.productsWithProperties = productsWithProps;
-        console.log(`  ✓ Products with properties: ${productsWithProps}/${result.products.count}`);
+        if (tally) {
+            result.propertyGroups.productsWithProperties = tally.withProperties;
+            console.log(`  ✓ Products with properties: ${tally.withProperties}/${tally.total}`);
+        }
     } catch (error) {
         console.log(
             `  ✗ Property query failed: ${error instanceof Error ? error.message : String(error)}`
@@ -497,36 +372,11 @@ async function verifyGeneration(
     }
 
     // Verify product images
-    console.log(`Verifying images...`);
-    try {
-        const productsWithMediaResponse = await search<Schemas["Product"]>(
-            client,
-            "searchProduct post /search/product",
-            {
-                limit: 500,
-                filter: [
-                    {
-                        type: "equals",
-                        field: "visibilities.salesChannelId",
-                        value: salesChannel.id,
-                    },
-                ],
-                associations: { media: {} },
-            }
-        );
-
-        const totalProducts = productsWithMediaResponse.total;
-        const productsWithImages = productsWithMediaResponse.data.filter(
-            (p) => (p.media && p.media.length > 0) || p.coverId
-        ).length;
-
-        result.images.totalProducts = totalProducts;
-        result.images.productsWithImages = productsWithImages;
-        console.log(`  ✓ Products with images: ${productsWithImages}/${totalProducts}`);
-    } catch (error) {
-        console.log(
-            `  ✗ Image query failed: ${error instanceof Error ? error.message : String(error)}`
-        );
+    if (tally) {
+        console.log(`Verifying images...`);
+        result.images.totalProducts = tally.total;
+        result.images.productsWithImages = tally.withImages;
+        console.log(`  ✓ Products with images: ${tally.withImages}/${tally.total}`);
     }
 
     // Verify homepage CMS page on root category
@@ -999,7 +849,8 @@ async function main(): Promise<void> {
     if (blueprint) {
         expected = {
             categories: countCategories(blueprint.categories),
-            products: blueprint.products.length,
+            // A scaled blueprint saves copy 0 only; the catalog total is in the recipe
+            products: catalogProductCount(blueprint),
         };
         console.log(
             `Loaded blueprint: ${expected.products} products, ${expected.categories} categories`

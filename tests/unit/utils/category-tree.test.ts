@@ -11,6 +11,7 @@ import {
     countCategories,
     countProducts,
     findCategoryByName,
+    buildCategoryPathById,
     findCategoryPathById,
     flattenCategoryTree,
     flattenCategoryTreeWithPath,
@@ -736,6 +737,25 @@ describe("blueprint category utilities", () => {
 
         test("returns empty array for empty input", () => {
             expect(convertBlueprintCategories([])).toHaveLength(0);
+        });
+    });
+
+    describe("buildCategoryPathById", () => {
+        test("maps every category to the same path findCategoryPathById returns", () => {
+            const blueprintTree = createBlueprintTree();
+            const paths = buildCategoryPathById(blueprintTree);
+
+            expect(paths.size).toBeGreaterThan(3);
+            for (const [id, path] of paths) {
+                expect(path).toBe(findCategoryPathById(blueprintTree, id) ?? "");
+            }
+            expect(paths.get("cat-1-2-1")).toBe(
+                `Furniture${CATEGORY_PATH_SEPARATOR}Tables${CATEGORY_PATH_SEPARATOR}Dining Tables`
+            );
+        });
+
+        test("returns an empty map for an empty tree", () => {
+            expect(buildCategoryPathById([]).size).toBe(0);
         });
     });
 

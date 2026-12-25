@@ -1,3 +1,5 @@
+import { ApiClientError } from "@shopware/api-client";
+
 import type { AdminApiClient, Schemas } from "./admin-client.js";
 import type { SearchResult, SyncOperation } from "./api-types.js";
 
@@ -97,9 +99,23 @@ export class ShopwareClient {
      * GenericRecord from @shopware/api-client omits boolean, but the Shopware API
      * fully supports it for fields like active, visible, private, etc.
      */
-    protected async sync(ops: SyncOperation[]): Promise<void> {
-        // @ts-expect-error GenericRecord omits boolean; Shopware API accepts it
-        await this.getClient().invoke("sync post /_action/sync", { body: ops });
+    protected async sync(ops: SyncOperation[], indexing?: "disable-indexing"): Promise<void> {
+        const client = this.getClient();
+        const headers = indexing ? { "indexing-behavior": indexing } : undefined;
+        const send = () =>
+            // @ts-expect-error GenericRecord omits boolean; Shopware API accepts it
+            client.invoke("sync post /_action/sync", { body: ops, headers });
+        try {
+            await send();
+        } catch (error) {
+            if (!(error instanceof ApiClientError) || error.status !== 401) throw error;
+            // The official client renews only an already expired token, so one sent shortly
+            // before expiry can reach Shopware too late (long load-test runs). Shopware rejects
+            // it before running the sync, so one retry with a new token is safe.
+            logger.warn("_action/sync: token rejected (401), retrying with a new token");
+            client.setSessionData({ ...client.getSessionData(), expirationTime: 0 });
+            await send();
+        }
     }
 
     /** Capitalize first letter of string */
