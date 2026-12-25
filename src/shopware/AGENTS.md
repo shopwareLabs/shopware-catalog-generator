@@ -200,14 +200,18 @@ after 17 minutes. Long indexers log a line every `INDEXING_PROGRESS_EVERY` (1,00
 
 **Parallel ranges:** the indexers in `RANGED_INDEXERS` (`product.indexer`) iterate with
 LastIdQuery on `auto_increment` (50 rows per batch, the offset is the last `auto_increment`
-done), so a loop can start at any number. `runIndexerInRanges()` reads the lowest and highest
-`product.autoIncrement` (admin search, sort ASC/DESC, limit 1; `Field` makes every field
-`ApiAware` for the admin API), splits `[min-1, max]` into `PRODUCT_INDEX_RANGES` (4) equal
-ranges and runs them in parallel. Range k starts at its start offset (the first at 0) and stops
+done), so a loop can start at any number. `runIndexerInRanges()` splits the rows into
+`PRODUCT_INDEX_RANGES` (4) ranges of equal row count and runs them in parallel: an exact count
+(admin search, `total-count-mode` 1), then `product.autoIncrement` of row k*total/4 for k = 1..3
+(sort ASC, `limit` 1, `page` k*total/4; `Field` makes every field `ApiAware` for the admin API).
+Equal parts of the `autoIncrement` span are uneven after deletes (lane 66: one range had 108k
+rows, the others 450-465k). Range k starts after its start offset (the first at 0) and stops
 when the returned offset reaches the next range's start; the last runs until `finish: true`.
-Below `MIN_ROWS_FOR_RANGES` (2,000) or when the search fails it uses one loop. A failing range
-stops the others before their next call and fails the reindex. Measured on 6.6 with 750k
-product rows: one loop 142 products/s, 4 ranges 461/s, no deadlocks.
+Each finished range logs its batches and seconds. Below `MIN_ROWS_FOR_RANGES` (2,000 rows) it
+uses one loop. When the count or a boundary is unusable it warns and splits the span
+`[min-1, max]` equally, and uses one loop when that is unknown too. A failing range stops the
+others before their next call and fails the reindex. Measured on 6.6 with 750k product rows:
+one loop 142 products/s, 4 ranges 461/s, no deadlocks.
 
 ### Storefront domain checks (storefront-check.ts)
 

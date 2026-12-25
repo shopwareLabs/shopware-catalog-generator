@@ -1,5 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
+import type { IndexerRun } from "../../../src/shopware/indexing.js";
+
 import {
     INDEXING_PROGRESS_EVERY,
     listIndexers,
@@ -31,6 +33,8 @@ function apiWithIterations(responses: Record<string, unknown[]>): {
         indexers: Object.fromEntries(Object.keys(responses).map((name) => [name, []])),
     });
     api.post = async <T>(endpoint: string, body?: unknown): Promise<T> => {
+        // The row count of an empty shop, so product.indexer runs in one loop
+        if (endpoint.startsWith("search/")) return { total: 0, data: [] } as T;
         calls.push({ endpoint, body });
         const name = endpoint.replace("_action/indexing/", "");
         return (responses[name]?.shift() ?? { finish: true }) as T;
@@ -172,18 +176,39 @@ function mockAutoIncrementBounds(api: MockApiHelpers, min: number, max: number):
     };
 }
 
+/** auto_increment values from..from+count-1 */
+function idSpan(from: number, count: number): number[] {
+    return Array.from({ length: count }, (_, k) => from + k);
+}
+
+interface SearchBody {
+    page?: number;
+    "total-count-mode"?: number;
+}
+
 /**
- * Fake product.indexer over auto_increment 1..rows, 50 per batch like LastIdQuery. Records
- * every posted offset and the highest number of calls in flight at once.
+ * Fake shop with these auto_increment values (ascending): answers the count and quantile
+ * searches, and iterates product.indexer 50 rows per batch like LastIdQuery. Records every
+ * posted offset, the rows indexed and the highest number of index calls in flight at once.
  */
 function fakeLastIdIndexer(
     api: MockApiHelpers,
-    rows: number
-): { offsets: Array<{ name: string; offset: unknown }>; maxInFlight: () => number } {
+    ids: number[]
+): {
+    offsets: Array<{ name: string; offset: unknown }>;
+    indexed: number[];
+    maxInFlight: () => number;
+} {
     const offsets: Array<{ name: string; offset: unknown }> = [];
+    const indexed: number[] = [];
     let inFlight = 0;
     let maxInFlight = 0;
     api.post = async <T>(endpoint: string, body?: unknown): Promise<T> => {
+        if (endpoint === "search/product") {
+            const { page } = body as SearchBody;
+            const id = ids[(page ?? 1) - 1];
+            return { total: ids.length, data: [{ autoIncrement: id }] } as T;
+        }
         const name = endpoint.replace("_action/indexing/", "");
         const offset = (body as { offset: number }).offset;
         offsets.push({ name, offset });
@@ -191,10 +216,13 @@ function fakeLastIdIndexer(
         maxInFlight = Math.max(maxInFlight, inFlight);
         await Bun.sleep(1);
         inFlight--;
-        if (name !== "product.indexer" || offset >= rows) return { finish: true } as T;
-        return { finish: false, offset: { offset: Math.min(offset + 50, rows) } } as T;
+        const batch =
+            name === "product.indexer" ? ids.filter((id) => id > offset).slice(0, 50) : [];
+        indexed.push(...batch);
+        if (batch.length === 0) return { finish: true } as T;
+        return { finish: false, offset: { offset: batch.at(-1) } } as T;
     };
-    return { offsets, maxInFlight: () => maxInFlight };
+    return { offsets, indexed, maxInFlight: () => maxInFlight };
 }
 
 describe("splitOffsetRanges", () => {
@@ -275,30 +303,117 @@ describe("runIndexer with an offset range", () => {
     });
 });
 
+/** Offsets the ranges started at, when the first calls of all loops are the range starts */
+function rangeStarts(offsets: Array<{ offset: unknown }>): unknown[] {
+    return offsets.slice(0, PRODUCT_INDEX_RANGES).map((entry) => entry.offset);
+}
+
+/** Run the ranged indexer with info and warn silenced, and return the logged messages */
+async function runSilenced(api: MockApiHelpers): Promise<{
+    run: IndexerRun;
+    info: string[];
+    warnings: string[];
+}> {
+    const info = spyOn(logger, "info").mockImplementation(() => {});
+    const warn = spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+        const run = await runIndexerInRanges(api, "product.indexer", "product");
+        return {
+            run,
+            info: info.mock.calls.map((call) => String(call[0])),
+            warnings: warn.mock.calls.map((call) => String(call[0])),
+        };
+    } finally {
+        info.mockRestore();
+        warn.mockRestore();
+    }
+}
+
 describe("runIndexerInRanges", () => {
     test("covers every row once per range, in parallel", async () => {
         const api = new MockApiHelpers();
-        mockAutoIncrementBounds(api, 1, 4000);
-        const { offsets, maxInFlight } = fakeLastIdIndexer(api, 4000);
-        const info = spyOn(logger, "info").mockImplementation(() => {});
-        try {
-            const run = await runIndexerInRanges(api, "product.indexer", "product");
+        const { offsets, indexed, maxInFlight } = fakeLastIdIndexer(api, idSpan(1, 4000));
 
-            const sent = offsets.map((entry) => entry.offset);
-            // 80 batches of 50 plus the final call of the last range
-            expect(run.calls).toBe(81);
-            expect(new Set(sent).size).toBe(sent.length);
-            expect(sent).toEqual(expect.arrayContaining([0, 1000, 2000, 3000, 4000]));
-            expect(maxInFlight()).toBe(PRODUCT_INDEX_RANGES);
-        } finally {
-            info.mockRestore();
+        const { run, warnings } = await runSilenced(api);
+
+        // 80 batches of 50 plus the final call of the last range
+        expect(run.calls).toBe(81);
+        expect(rangeStarts(offsets)).toEqual([0, 1000, 2000, 3000]);
+        expect(indexed.toSorted((a, b) => a - b)).toEqual(idSpan(1, 4000));
+        expect(maxInFlight()).toBe(PRODUCT_INDEX_RANGES);
+        expect(warnings).toEqual([]);
+    });
+
+    test("gives every range the same number of rows despite gaps", async () => {
+        const api = new MockApiHelpers();
+        const ids = [...idSpan(5, 1000), ...idSpan(50_000, 3000)];
+        const { offsets, indexed } = fakeLastIdIndexer(api, ids);
+
+        const { info } = await runSilenced(api);
+
+        expect(rangeStarts(offsets)).toEqual([0, 1004, 50_999, 51_999]);
+        expect(indexed.toSorted((a, b) => a - b)).toEqual(ids);
+        for (const k of [1, 2, 3]) {
+            expect(info).toContainEqual(
+                expect.stringContaining(`product.indexer [${k}/4]: finished, 20 batches,`)
+            );
         }
+        expect(info).toContainEqual(expect.stringContaining("[4/4]: finished, 21 batches"));
+    });
+
+    test("loses no row when a boundary falls inside a batch", async () => {
+        const api = new MockApiHelpers();
+        const ids = idSpan(1, 4103).filter((id) => id % 7 !== 0);
+        const { indexed } = fakeLastIdIndexer(api, ids);
+
+        await runSilenced(api);
+
+        expect(new Set(indexed)).toEqual(new Set(ids));
+    });
+
+    test.each([
+        ["no total", { data: [] }],
+        ["no boundary row", { total: 4000, data: [] }],
+        ["equal boundaries", { total: 4000, data: [{ autoIncrement: 7 }] }],
+    ])("splits the autoIncrement span on %s", async (_case, answer) => {
+        const api = new MockApiHelpers();
+        mockAutoIncrementBounds(api, 1, 8000);
+        const { offsets } = fakeLastIdIndexer(api, idSpan(1, 8000));
+        const post = api.post.bind(api);
+        api.post = async <T>(endpoint: string, body?: unknown): Promise<T> => {
+            if (endpoint === "search/product") return answer as T;
+            return post<T>(endpoint, body);
+        };
+
+        const { warnings } = await runSilenced(api);
+
+        expect(rangeStarts(offsets)).toEqual([0, 2000, 4000, 6000]);
+        expect(warnings).toEqual([expect.stringContaining("by row count")]);
+    });
+
+    test("splits the autoIncrement span when the search fails", async () => {
+        const api = new MockApiHelpers();
+        mockAutoIncrementBounds(api, 1, 8000);
+        const { offsets } = fakeLastIdIndexer(api, idSpan(1, 8000));
+        const post = api.post.bind(api);
+        api.post = async <T>(endpoint: string, body?: unknown): Promise<T> => {
+            if (endpoint === "search/product") throw new Error("400 Bad Request");
+            return post<T>(endpoint, body);
+        };
+
+        const { warnings } = await runSilenced(api);
+
+        expect(rangeStarts(offsets)).toEqual([0, 2000, 4000, 6000]);
+        expect(warnings).toHaveLength(1);
     });
 
     test("uses one loop for a small catalog", async () => {
         const api = new MockApiHelpers();
-        mockAutoIncrementBounds(api, 1, 500);
-        const { offsets, maxInFlight } = fakeLastIdIndexer(api, 500);
+        // A wide span, but only 500 rows
+        const { offsets, maxInFlight } = fakeLastIdIndexer(api, [
+            ...idSpan(1, 250),
+            ...idSpan(90_000, 250),
+        ]);
 
         const run = await runIndexerInRanges(api, "product.indexer", "product");
 
@@ -309,8 +424,7 @@ describe("runIndexerInRanges", () => {
 
     test("fails when one range fails and stops the other ranges", async () => {
         const api = new MockApiHelpers();
-        mockAutoIncrementBounds(api, 1, 4000);
-        const fake = fakeLastIdIndexer(api, 4000);
+        const fake = fakeLastIdIndexer(api, idSpan(1, 4000));
         const post = api.post.bind(api);
         api.post = async <T>(endpoint: string, body?: unknown): Promise<T> => {
             if ((body as { offset: number }).offset === 2100) {
@@ -337,8 +451,7 @@ describe("reindexShop with a large catalog", () => {
         api.mockGetResponse("_action/cache_info", {
             indexers: { "product.indexer": [], "category.indexer": [], "media.indexer": [] },
         });
-        mockAutoIncrementBounds(api, 1, 4000);
-        const { offsets } = fakeLastIdIndexer(api, 4000);
+        const { offsets } = fakeLastIdIndexer(api, idSpan(1, 4000));
         const info = spyOn(logger, "info").mockImplementation(() => {});
         try {
             const result = await reindexShop(api);

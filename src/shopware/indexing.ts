@@ -39,7 +39,10 @@ export const RANGED_INDEXERS: Readonly<Record<string, string>> = { "product.inde
 /** Parallel offset ranges per ranged indexer */
 export const PRODUCT_INDEX_RANGES = 4;
 
-/** Below this many auto_increment values (rows, plus gaps) one loop is fast enough */
+/**
+ * Below this many rows one loop is fast enough. The span fallback ({@link splitOffsetRanges})
+ * only knows auto_increment values, so there gaps count too.
+ */
 export const MIN_ROWS_FOR_RANGES = 2_000;
 
 export interface RunIndexerOptions {
@@ -180,6 +183,94 @@ export function splitOffsetRanges(
     }));
 }
 
+/** Exact row count of an entity, null when the answer carries none */
+async function readRowCount(api: ShopwareApi, entity: string): Promise<number | null> {
+    const response = await api.post<{ total?: unknown }>(`search/${entity}`, {
+        limit: 1,
+        "total-count-mode": 1,
+        includes: { [entity]: ["id"] },
+    });
+    return typeof response.total === "number" ? response.total : null;
+}
+
+/** `autoIncrement` of row k * total / count (1-based, ascending) for k = 1 .. count - 1 */
+async function readRowQuantiles(
+    api: ShopwareApi,
+    entity: string,
+    total: number,
+    count: number
+): Promise<unknown[]> {
+    return Promise.all(
+        Array.from({ length: count - 1 }, async (_, k) => {
+            const response = await api.post<{ data?: Array<{ autoIncrement?: unknown }> }>(
+                `search/${entity}`,
+                {
+                    limit: 1,
+                    page: Math.floor(((k + 1) * total) / count),
+                    includes: { [entity]: ["autoIncrement"] },
+                    sort: [{ field: "autoIncrement", order: "ASC" }],
+                }
+            );
+            return response.data?.[0]?.autoIncrement;
+        })
+    );
+}
+
+/** Positive numbers, each larger than the one before */
+function isStrictlyIncreasing(values: unknown[]): values is number[] {
+    return values.every((value, k) => {
+        const previous = k === 0 ? 0 : values[k - 1];
+        return typeof value === "number" && typeof previous === "number" && value > previous;
+    });
+}
+
+/**
+ * Ranges holding about the same number of rows, so gaps in `autoIncrement` (earlier deletes)
+ * leave no range idle. Each boundary is the last row of its range. Null when the count or a
+ * boundary is unusable.
+ */
+async function splitByRowCount(
+    api: ShopwareApi,
+    entity: string,
+    count: number
+): Promise<OffsetRange[] | null> {
+    const total = await readRowCount(api, entity);
+    if (total === null) return null;
+    if (total < MIN_ROWS_FOR_RANGES) return [{ start: 0, end: null }];
+    const ends = await readRowQuantiles(api, entity, total, count);
+    if (!isStrictlyIncreasing(ends)) return null;
+    return [0, ...ends].map((start, k) => ({ start, end: ends[k] ?? null }));
+}
+
+/** Balanced ranges by row count, else equal parts of the `autoIncrement` span */
+async function planOffsetRanges(
+    api: ShopwareApi,
+    entity: string,
+    count: number
+): Promise<OffsetRange[]> {
+    const fallback = `Could not split ${entity} by row count, splitting the autoIncrement span`;
+    try {
+        const ranges = await splitByRowCount(api, entity, count);
+        if (ranges) return ranges;
+        logger.warn(fallback, { cli: true });
+    } catch (error) {
+        logger.warn(fallback, { cli: true, data: error });
+    }
+    return splitOffsetRanges(await readAutoIncrementBounds(api, entity), count);
+}
+
+/** Run one range and log its end, so a finished range does not look stuck */
+async function runRange(
+    api: ShopwareApi,
+    name: string,
+    options: RunIndexerOptions & { label: string }
+): Promise<IndexerRun> {
+    const run = await runIndexer(api, name, options);
+    const seconds = (run.durationMs / 1000).toFixed(0);
+    logger.info(`  ${options.label}: finished, ${run.calls} batches, ${seconds}s`, { cli: true });
+    return run;
+}
+
 /**
  * Run a ranged indexer over disjoint offset ranges in parallel. The first failing range stops
  * the others before their next call, and its error is thrown once all loops have ended.
@@ -190,10 +281,7 @@ export async function runIndexerInRanges(
     entity: string,
     options: RunIndexerOptions = {}
 ): Promise<IndexerRun> {
-    const ranges = splitOffsetRanges(
-        await readAutoIncrementBounds(api, entity),
-        PRODUCT_INDEX_RANGES
-    );
+    const ranges = await planOffsetRanges(api, entity, PRODUCT_INDEX_RANGES);
     if (ranges.length === 1) return runIndexer(api, name, options);
 
     logger.info(`  ${name}: ${ranges.length} offset ranges in parallel`, { cli: true });
@@ -201,7 +289,7 @@ export async function runIndexerInRanges(
     const controller = new AbortController();
     const results = await Promise.allSettled(
         ranges.map((range, k) =>
-            runIndexer(api, name, {
+            runRange(api, name, {
                 ...options,
                 startOffset: range.start,
                 endOffset: range.end ?? undefined,
