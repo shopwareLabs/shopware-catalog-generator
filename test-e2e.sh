@@ -206,14 +206,22 @@ echo "Queued \$(count async) indexing messages, $REINDEX_WORKERS workers"
 # the indexing of 250k products stall with messages left (the count never reaches 0)
 stop=/tmp/catalog-generator-reindex-stop
 rm -f "\$stop"
-for i in \$(seq 1 $REINDEX_WORKERS); do
+# Each loop ends its own worker with SIGTERM (the current message is finished first): workers on
+# 6.5 ignored messenger:stop-workers and kept the run waiting for their time limit
+run_worker() {
     while [ ! -f "\$stop" ]; do
-        php -d memory_limit=1G bin/console messenger:consume async --time-limit=900 -q >/dev/null 2>&1
-    done &
+        php -d memory_limit=1G bin/console messenger:consume async --time-limit=900 -q >/dev/null 2>&1 &
+        worker=\$!
+        while [ ! -f "\$stop" ] && kill -0 "\$worker" 2>/dev/null; do sleep 1; done
+        kill -TERM "\$worker" 2>/dev/null
+        wait "\$worker"
+    done
+}
+for i in \$(seq 1 $REINDEX_WORKERS); do
+    run_worker &
 done
 while [ "\$(count async)" -gt 0 ]; do sleep 10; done
 touch "\$stop"
-php bin/console messenger:stop-workers >/dev/null 2>&1
 wait
 rm -f "\$stop"
 # 6.5 maps streams before it builds the category tree, so category streams need a second pass
