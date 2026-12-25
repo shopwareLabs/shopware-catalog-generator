@@ -135,6 +135,11 @@ Catalog fields added on top (all optional, old blueprints still upload):
 below them with `visible: false` (`hideEmptyCategories()` in `utils/category-tree.ts`), so they
 do not show up in the navigation. The number of hidden categories is logged.
 
+**Media folder "Property Images":** `getOrCreateMediaFolder()` creates it below the product media
+folder, so it inherits that configuration (thumbnail sizes). Older versions stored the ID of the
+`media_default_folder` row as `configurationId`, and Shopware made no thumbnails; such a folder is
+repaired on the next upload. Its existing images need `bin/console media:generate-thumbnails`.
+
 **Multi-domain SalesChannels**: `createSalesChannel()` creates the English domain plus one domain
 per extra locale (`DEFAULT_DOMAIN_LOCALES`, currently `de-DE`, plus the requested `locales`):
 
@@ -197,6 +202,10 @@ An iterate call that loses its connection (ECONNRESET, ECONNREFUSED) is sent aga
 same offset for about a minute (2+4+8+16+32 s), which only repeats one batch. A restarted proxy
 (sw-dev recreates its Caddy container whenever a lane starts) otherwise ended a 100k reindex
 after 17 minutes. Long indexers log a line every `INDEXING_PROGRESS_EVERY` (1,000) batches.
+
+**6.5:** its `cache_info` has no `indexers` field, so `listIndexers()` returns `FALLBACK_INDEXERS`
+(6.5's registry). The indexing route itself works the same and answers `finish: true` for an
+unknown name.
 
 **Skipped and failing indexers:** `SKIPPED_INDEXERS` leaves out `media.indexer`. It only rebuilds
 `media.thumbnails_ro` from thumbnail rows, which the generator never writes, and Shopware's

@@ -3,6 +3,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import type { IndexerRun } from "../../../src/shopware/indexing.js";
 
 import {
+    FALLBACK_INDEXERS,
     INDEXING_PROGRESS_EVERY,
     listIndexers,
     logIndexingProgress,
@@ -52,8 +53,11 @@ describe("listIndexers", () => {
         expect(await listIndexers(api)).toEqual(["product.indexer", "category.indexer"]);
     });
 
-    test("returns an empty list when the shop sends no indexers", async () => {
-        expect(await listIndexers(new MockApiHelpers())).toEqual([]);
+    test("falls back to the known names when the shop lists no indexers (6.5)", async () => {
+        const api = new MockApiHelpers();
+        api.mockGetResponse("_action/cache_info", { environment: "prod", httpCache: true });
+
+        expect(await listIndexers(api)).toEqual([...FALLBACK_INDEXERS]);
     });
 });
 
@@ -171,6 +175,18 @@ describe("reindexShop", () => {
             "_action/indexing/product.indexer",
             "_action/indexing/category.indexer",
         ]);
+    });
+
+    test("indexes a 6.5 shop, which does not list its indexers", async () => {
+        const { api, calls } = apiWithIterations({});
+
+        await reindexShop(api);
+
+        const endpoints = calls.map((call) => call.endpoint);
+        expect(endpoints).toContain("_action/indexing/product.indexer");
+        expect(endpoints).toContain("_action/indexing/category.indexer");
+        expect(endpoints).not.toContain("_action/indexing/media.indexer");
+        expect(endpoints).toHaveLength(FALLBACK_INDEXERS.length - 1);
     });
 
     test("skips media.indexer, which an import does not need", async () => {

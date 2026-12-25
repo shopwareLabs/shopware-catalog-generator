@@ -174,6 +174,18 @@ export function logUploadProgress(done: number, total: number): void {
     logger.info(`  Uploaded ${done} of ${total} products...`, { cli: true });
 }
 
+/** Inherit the parent folder's configuration, or get an own default one without a parent */
+function folderConfiguration(parent: Schemas["MediaFolder"] | undefined): Record<string, unknown> {
+    if (!parent) {
+        return { useParentConfiguration: false, configuration: { createThumbnails: true } };
+    }
+    return {
+        parentId: parent.id,
+        useParentConfiguration: true,
+        configurationId: parent.configurationId,
+    };
+}
+
 export class ShopwareHydrator extends ShopwareClient {
     /**
      * Create or get existing product category
@@ -1393,59 +1405,31 @@ export class ShopwareHydrator extends ShopwareClient {
     // =========================================================================
 
     /**
-     * Get or create a media folder by name
+     * Get or create a media folder by name, as a child of the product media folder: it inherits
+     * that folder's configuration, so its images get thumbnails. A folder whose configuration
+     * does not exist (created by older generator versions) is repaired.
      */
     async getOrCreateMediaFolder(folderName: string): Promise<string | null> {
         if (!this.isAuthenticated()) return null;
 
         try {
-            // Search for existing folder
-            const { data: folderSearchData } = await this.getClient().invoke(
-                "searchMediaFolder post /search/media-folder",
-                {
-                    body: {
-                        filter: [{ type: "equals", field: "name", value: folderName }],
-                        limit: 1,
-                    },
-                }
-            );
-            const folderResult = folderSearchData as SearchResult<Schemas["MediaFolder"]>;
+            const existing = await this.findMediaFolder(folderName);
+            if (existing?.configuration) return existing.id;
 
-            if (folderResult.data?.[0]) {
-                return folderResult.data[0].id;
-            }
-
-            // Get default configuration to use for the folder
-            const { data: configSearchData } = await this.getClient().invoke(
-                "searchMediaDefaultFolder post /search/media-default-folder",
-                {
-                    body: {
-                        filter: [{ type: "equals", field: "entity", value: "product" }],
-                        limit: 1,
-                    },
-                }
-            );
-            const configResult = configSearchData as SearchResult<Schemas["MediaDefaultFolder"]>;
-            const defaultConfigs = configResult.data ?? [];
-
-            // Create new folder
-            const folderId = generateUUID();
+            const parent = await this.findProductMediaFolder();
+            const folderId = existing?.id ?? generateUUID();
             await this.sync([
                 {
                     entity: "media_folder",
                     action: "upsert",
-                    payload: [
-                        {
-                            id: folderId,
-                            name: folderName,
-                            useParentConfiguration: true,
-                            ...(defaultConfigs[0] && {
-                                configurationId: defaultConfigs[0].id,
-                            }),
-                        },
-                    ],
+                    payload: [{ id: folderId, name: folderName, ...folderConfiguration(parent) }],
                 },
             ]);
+            if (existing) {
+                logger.info(`✓ Repaired the configuration of media folder "${folderName}"`, {
+                    cli: true,
+                });
+            }
 
             return folderId;
         } catch (error) {
@@ -1454,6 +1438,35 @@ export class ShopwareHydrator extends ShopwareClient {
             );
             return null;
         }
+    }
+
+    private async findMediaFolder(name: string): Promise<Schemas["MediaFolder"] | undefined> {
+        const { data } = await this.getClient().invoke(
+            "searchMediaFolder post /search/media-folder",
+            {
+                body: {
+                    filter: [{ type: "equals", field: "name", value: name }],
+                    associations: { configuration: {} },
+                    limit: 1,
+                },
+            }
+        );
+        return (data as SearchResult<Schemas["MediaFolder"]>).data?.[0];
+    }
+
+    /** The default folder of product media, undefined when the shop has none */
+    private async findProductMediaFolder(): Promise<Schemas["MediaFolder"] | undefined> {
+        const { data } = await this.getClient().invoke(
+            "searchMediaDefaultFolder post /search/media-default-folder",
+            {
+                body: {
+                    filter: [{ type: "equals", field: "entity", value: "product" }],
+                    associations: { folder: {} },
+                    limit: 1,
+                },
+            }
+        );
+        return (data as SearchResult<Schemas["MediaDefaultFolder"]>).data?.[0]?.folder;
     }
 
     /**
