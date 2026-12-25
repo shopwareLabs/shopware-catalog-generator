@@ -748,15 +748,23 @@ Only the trunk lane was in use (VM ~8.3 GB available the whole time, no OOM kill
   (`BadRequest400Exception`, known from 250k). Page 20 works.
 - **Verify passed:** 1,488,900 visible products, 85 categories, 4 promotions, features 10 pass
   and 4 skip (6.6 lacks them), child theme with colours, both domains 200. **But verify took
-  64 min**, nearly all in the product step: `forEachVisibleProductPage` pages
-  `product_visibility` with `page` (LIMIT 500 OFFSET n), so every page rescans the offset;
-  near the end (offset ~1.38M) it did ~3,250 rows/s. Keyset paging (`id > last id`) would
-  keep each page at the 0.1 s measured at the start.
+  64 min**, nearly all in the product step. Cause: four full passes over the catalog
+  (count, fields, properties, images), ~12,000 requests. The offset paging is a small part: the
+  `product_visibility` query grows from 0.04 s (page 1) to 0.15 s (page 2976).
 - **Result: 500k with OpenSearch works end to end on lane 66** when the VM is not shared with
   heavy work: upload ~56 min, reindex ~52 min (product.indexer 49 min + the rest), storefront
-  usable. Open fixes, all in the generator or verify: balance the reindex ranges by row count,
-  log range completion, keyset paging in verify, and a way around the `media.indexer` memory
-  limit for shared media (`reindexShop` cannot raise PHP's limit over the API).
+  usable.
+- **Fixes after the run (2026-12-25), measured in parts, not yet in a full 500k run:**
+    - **Reindex ranges split by row count:** 372,299 / 372,300 / 372,300 / 372,300 rows on
+      lane 66. Reading the count and boundaries takes ~11 s. Each range logs when it finishes.
+    - **`reindexShop` skips `media.indexer`:** it only rebuilds `media.thumbnails_ro` from thumbnail
+      rows the generator never writes, and Shopware's `ThumbnailService` calls the indexer itself
+      after creating thumbnails. A failing indexer no longer stops the ones after it.
+    - **Verify reads the products once:** one pass with prices, properties and media takes
+      0.32 s (start) to 0.42 s (end) per page of 500, so ~18 min for 2,978 pages instead of ~64.
+      Paging by `autoIncrement` was tried and dropped (~13% less time for a second code path).
+      Keyset paging by `id` does not work over the Admin API: a range filter compares the hex ID
+      with the binary column.
 
 ### Core issue: a review write reindexes the whole product (https://github.com/shopware/shopware/issues/24401)
 

@@ -44,7 +44,7 @@ src/
 │   ├── hydrator.ts           # Create products/categories/SalesChannels
 │   ├── export.ts             # Export/sync existing data + getExistingPropertyGroups
 │   ├── storefront-check.ts   # Storefront domain checks (expects HTTP 200, injectable fetch)
-│   ├── indexing.ts           # reindexShop: every indexer synchronously after the processors
+│   ├── indexing.ts           # reindexShop: the shop's indexers synchronously after the processors
 │   ├── version.ts            # Shopware version + feature flag detection, supports(feature)
 │   ├── languages.ts          # SalesChannel languages, locale → translation file matching
 │   ├── translation-payload.ts # Sync payloads that write translations per language
@@ -282,6 +282,7 @@ tests/
 ├── integration/              # Integration tests (blueprint, inspiration files, MCP smoke + CLI)
 ├── e2e/                      # E2E tests
 │   ├── verify.ts             # API verification script
+│   ├── product-tally.ts      # tallyProducts: one pass over all products for every count in verify.ts
 │   ├── checks/               # Feature checks, skipped when the shop lacks the feature
 │   └── browser-checks.md     # Browser verification guide
 ├── helpers/                  # Shared test factories
@@ -575,12 +576,14 @@ interface PostProcessorOptions {
 | `cms-testing`      | Testing category hierarchy                       | cms-\*, digital-product, media-product                                         |
 
 **Indexing:** the product upload (syncs of 250, 4 in parallel) and every processor `_action/sync` send `indexing-behavior: disable-indexing`
-(product upload 57 → 616 inserted products/s on lane 66). `runProcessors()` then runs every
-indexer of the shop synchronously (also when `generate` skips the processors) (`src/shopware/indexing.ts`), so the import is done and
+(product upload 57 → 616 inserted products/s on lane 66). `runProcessors()` then runs the
+indexers of the shop synchronously (also when `generate` skips the processors) (`src/shopware/indexing.ts`), so the import is done and
 indexed when `generate` / `process` returns, without message queue workers. The reindex covers
 the whole shop (~4 min at 30k products on 6.6). `product.indexer` runs in `PRODUCT_INDEX_RANGES` (4)
 parallel offset ranges of equal row count (142 → 461 products/s at 750k rows on 6.6), the others one after another.
-A failed reindex is an `indexing` error result.
+`media.indexer` is skipped (`SKIPPED_INDEXERS`): an import does not need it, and with shared images it
+exceeds PHP's memory limit. A failing indexer does not stop the later ones. A failed reindex is an
+`indexing` error result that names every failed indexer.
 
 **Bulk writes:** processors write many rows with `syncInChunks()` (250 rows per sync, deadlock
 retry), never one sync per product. Load existing rows for many IDs with `searchAllByEqualsAny()`.

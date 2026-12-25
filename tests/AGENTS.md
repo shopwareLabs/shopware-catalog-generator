@@ -55,6 +55,7 @@ tests/
 │   └── mcp-smoke.test.ts
 ├── e2e/                      # End-to-end tests
 │   ├── verify.ts             # API verification script
+│   ├── product-tally.ts      # tallyProducts: one pass over all products for every count in verify.ts
 │   ├── checks/               # Feature checks (one per feature, gated by Shopware version)
 │   │   ├── index.ts          # FEATURE_CHECKS, runFeatureChecks
 │   │   ├── runner.ts         # Version gating (requires → skip), error isolation
