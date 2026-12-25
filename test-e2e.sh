@@ -220,10 +220,19 @@ run_worker() {
 for i in \$(seq 1 $REINDEX_WORKERS); do
     run_worker &
 done
-while [ "\$(count async)" -gt 0 ]; do sleep 10; done
+# No answer is not an empty queue: the database can be gone (killed when the VM runs out of memory)
+unanswered=0
+while [ "\$unanswered" -lt 3 ]; do
+    left=\$(count async)
+    [ "\$left" = 0 ] && break
+    unanswered=\$(( unanswered + 1 ))
+    [ -n "\$left" ] && unanswered=0
+    sleep 10
+done
 touch "\$stop"
 wait
 rm -f "\$stop"
+[ "\$unanswered" -lt 3 ] || { echo "ERROR: the queue does not answer, is the database still running?"; exit 1; }
 # 6.5 maps streams before it builds the category tree, so category streams need a second pass
 if php bin/console --version | grep -q "6\.5\."; then
     php bin/console dal:refresh:index --only=product.indexer >/dev/null || exit 1
