@@ -87,6 +87,11 @@ This ensures generation works even if the default Storefront was renamed or if t
 page, sorted by ID, options sorted by position). A single page missed groups on shops with
 many of them, and an unmatched name then created a duplicate group.
 
+**Failed property group sync:** Shopware 6.5 and 6.6 can answer 500 although the data was written:
+clearing the cache of every product with a changed option exceeds the memory limit of large shops.
+After a failed sync the groups are read back. Saved groups only log a warning, anything else throws
+(`hydrateEnvWithPropertyGroups`, and `syncPropertyGroup` in the variant processor).
+
 ### ShopwareHydrator
 
 Create entities in Shopware:

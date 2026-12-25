@@ -1,3 +1,4 @@
+import { ApiClientError } from "@shopware/api-client";
 import { createHash } from "crypto";
 
 import type { UnitDefinition } from "../fixtures/index.js";
@@ -90,6 +91,27 @@ function uniqueIds(ids: string[]): Array<{ id: string }> {
 
 function isNonEmptyId(id: string | undefined): id is string {
     return Boolean(id);
+}
+
+/** Property group row of the sync payload: every group and option has an ID */
+type PropertyGroupPayload = Omit<PropertyGroup, "options"> & {
+    id: string;
+    options: Array<{ id: string; name: string; colorHexCode: string | undefined }>;
+};
+
+/** Whether Shopware has the group settings, options and colours of a sync payload */
+function isGroupSaved(
+    wanted: PropertyGroupPayload,
+    saved: Schemas["PropertyGroup"] | undefined
+): boolean {
+    if (!saved || saved.displayType !== wanted.displayType) return false;
+    if (wanted.filterable !== undefined && saved.filterable !== wanted.filterable) return false;
+    const hexById = new Map((saved.options ?? []).map((o) => [o.id, o.colorHexCode ?? ""]));
+    return wanted.options.every((option) => {
+        const hex = hexById.get(option.id);
+        if (hex === undefined) return false;
+        return !option.colorHexCode || hex.toLowerCase() === option.colorHexCode.toLowerCase();
+    });
 }
 
 /** Validated, subdomain-safe SalesChannel name (throws on invalid input) */
@@ -407,13 +429,35 @@ export class ShopwareHydrator extends ShopwareClient {
                 data: { reusedExisting: existingGroups.size },
             });
         } catch (error) {
-            logger.apiError("_action/sync (property_groups)", 400, {
-                request: propertyGroupsPayload,
-                response: error,
-            });
+            await this.assertPropertyGroupsSaved(propertyGroupsPayload, error);
         }
 
         return propertyGroupsPayload;
+    }
+
+    /**
+     * Rethrow a property group sync error unless Shopware saved the data anyway. Shopware 6.5
+     * and 6.6 can answer 500 after the write: clearing the cache of every product with a
+     * changed option exceeds the memory limit of large shops.
+     */
+    private async assertPropertyGroupsSaved(
+        payload: PropertyGroupPayload[],
+        error: unknown
+    ): Promise<void> {
+        const status = error instanceof ApiClientError ? error.status : 0;
+        logger.apiError("_action/sync (property_groups)", status, {
+            request: payload,
+            response: error,
+        });
+
+        const saved = await this.searchAllPropertyGroups().catch(() => []);
+        const savedById = new Map(saved.map((group) => [group.id, group]));
+        const missing = payload.filter((group) => !isGroupSaved(group, savedById.get(group.id)));
+        if (missing.length > 0) {
+            const names = missing.map((group) => group.name).join(", ");
+            throw new Error(`Property groups could not be saved: ${names}`, { cause: error });
+        }
+        logger.warn("  Shopware reported an error, but saved the property groups", { cli: true });
     }
 
     /** Cached "Always valid" rule ID for graduated pricing */
