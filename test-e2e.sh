@@ -168,6 +168,7 @@ run_step() {
 # Template mode: generate must use the downloaded template, never generate from scratch
 upload_template() {
     local log="$CACHE_DIR/generate.log"
+    mkdir -p "$CACHE_DIR"
     bun run generate --name="$TEST_SALESCHANNEL" --skip-reindex 2>&1 | tee "$log"
     [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
     if ! grep -q "Using pre-generated template" "$log"; then
@@ -196,22 +197,46 @@ reindex_in_lane() {
 count() { php bin/console messenger:stats "\$1" 2>/dev/null | awk -v t="\$1" '\$1 == t { print \$2 }'; }
 failed_before=\$(count failed)
 started=\$(date +%s)
-php bin/console dal:refresh:index --use-queue --no-progress >/dev/null || exit 1
+# Streams first: the product indexer maps products only to streams whose filter is built.
+# media.indexer is not needed after an import (see SKIPPED_INDEXERS in src/shopware/indexing.ts)
+php bin/console dal:refresh:index --only=product_stream.indexer >/dev/null || exit 1
+php bin/console dal:refresh:index --use-queue --skip=media.indexer >/dev/null || exit 1
 echo "Queued \$(count async) indexing messages, $REINDEX_WORKERS workers"
 # Workers restart after their time limit (memory) until the queue is empty: a fixed limit let
 # the indexing of 250k products stall with messages left (the count never reaches 0)
 stop=/tmp/catalog-generator-reindex-stop
 rm -f "\$stop"
-for i in \$(seq 1 $REINDEX_WORKERS); do
+# Each loop ends its own worker with SIGTERM (the current message is finished first): workers on
+# 6.5 ignored messenger:stop-workers and kept the run waiting for their time limit
+run_worker() {
     while [ ! -f "\$stop" ]; do
-        php -d memory_limit=1G bin/console messenger:consume async --time-limit=900 -q >/dev/null 2>&1
-    done &
+        php -d memory_limit=1G bin/console messenger:consume async --time-limit=900 -q >/dev/null 2>&1 &
+        worker=\$!
+        while [ ! -f "\$stop" ] && kill -0 "\$worker" 2>/dev/null; do sleep 1; done
+        kill -TERM "\$worker" 2>/dev/null
+        wait "\$worker"
+    done
+}
+for i in \$(seq 1 $REINDEX_WORKERS); do
+    run_worker &
 done
-while [ "\$(count async)" -gt 0 ]; do sleep 10; done
+# No answer is not an empty queue: the database can be gone (killed when the VM runs out of memory)
+unanswered=0
+while [ "\$unanswered" -lt 3 ]; do
+    left=\$(count async)
+    [ "\$left" = 0 ] && break
+    unanswered=\$(( unanswered + 1 ))
+    [ -n "\$left" ] && unanswered=0
+    sleep 10
+done
 touch "\$stop"
-php bin/console messenger:stop-workers >/dev/null 2>&1
 wait
 rm -f "\$stop"
+[ "\$unanswered" -lt 3 ] || { echo "ERROR: the queue does not answer, is the database still running?"; exit 1; }
+# 6.5 maps streams before it builds the category tree, so category streams need a second pass
+if php bin/console --version | grep -q "6\.5\."; then
+    php bin/console dal:refresh:index --only=product.indexer >/dev/null || exit 1
+fi
 echo "Indexed in \$(( \$(date +%s) - started ))s"
 failed_after=\$(count failed)
 [ "\$failed_after" -le "\$failed_before" ] || { echo "ERROR: \$(( failed_after - failed_before )) indexing messages failed"; exit 1; }

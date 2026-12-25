@@ -2012,7 +2012,7 @@ describe("VariantProcessor", () => {
                 );
             });
 
-            test("skips the product when the group sync fails", async () => {
+            test("fails the product when the group sync fails and nothing was saved", async () => {
                 writeCachedGroup("cache-store-e", cachedGroup("Finish Fail", ["Matte", "Gloss"]));
                 const { context, mockApi } = setupVariantRun({
                     productId: "ens-fail",
@@ -2030,12 +2030,43 @@ describe("VariantProcessor", () => {
 
                 const result = await VariantProcessor.process(context);
 
-                expect(result.skipped).toBe(1);
-                // The failing group sync is not an error; the listing sync fails the same way
-                expect(result.errors.filter((e) => !e.includes("variant listing"))).toEqual([]);
+                expect(result.processed).toBe(0);
+                expect(result.errors.join()).toContain(
+                    'property group "Finish Fail" could not be saved'
+                );
                 expect(
                     syncBodies(mockApi).filter((b) => !b.includes("variantListing"))
                 ).toHaveLength(1);
+            });
+
+            test("uses a group that Shopware saved before the sync failed", async () => {
+                writeCachedGroup("cache-store-f", cachedGroup("Finish Kept", ["Matte", "Gloss"]));
+                const { context, mockApi } = setupVariantRun({
+                    productId: "ens-kept",
+                    configs: [
+                        {
+                            group: "Finish Kept",
+                            selectedOptions: ["Matte", "Gloss"],
+                            priceModifiers: {},
+                        },
+                    ],
+                    salesChannelName: "cache-store-f",
+                });
+                mockApi.mockPostFailure("_action/sync", new Error("Allowed memory size exhausted"));
+                answerGroupSearch(mockApi, () => {
+                    const groupSync = mockApi
+                        .getCallsByEndpoint("_action/sync")
+                        .find((c) => JSON.stringify(c.body).includes("createPropertyGroup"));
+                    if (!groupSync) return { data: [] };
+                    const body = groupSync.body as { createPropertyGroup: { payload: unknown[] } };
+                    return { data: body.createPropertyGroup.payload };
+                });
+
+                const result = await VariantProcessor.process(context);
+
+                expect(result.errors.join()).not.toContain("could not be saved");
+                // The mock fails every sync, so the run gets as far as the variant writes
+                expect(syncBodies(mockApi).some((b) => b.includes("updateParent"))).toBe(true);
             });
         });
     });

@@ -309,7 +309,7 @@ class VariantProcessorImpl implements PostProcessor {
 
     /**
      * Create or update a property group in Shopware with the cached options,
-     * then return the fresh group from Shopware
+     * then return the fresh group from Shopware. Throws when the options were not saved.
      */
     private async syncPropertyGroup(
         context: PostProcessorContext,
@@ -340,17 +340,27 @@ class VariantProcessorImpl implements PostProcessor {
             },
         });
 
-        if (!response.ok) {
-            logger.apiError("_action/sync (property group)", response.status, {
-                groupName,
-                error: response.errorText ?? "Unknown error",
-            });
-            return null;
-        }
-
         // Clear Shopware cache so we get fresh data
         this.shopwareGroupCache.delete(groupName);
-        return await this.getPropertyGroup(context, groupName);
+        const group = await this.getPropertyGroup(context, groupName);
+        if (response.ok) return group;
+
+        logger.apiError("_action/sync (property group)", response.status, {
+            groupName,
+            error: response.errorText ?? "Unknown error",
+        });
+        // Shopware 6.5 and 6.6 can answer 500 after the write: clearing the cache of every
+        // product with a changed option exceeds the memory limit of large shops
+        const savedIds = new Set(group?.options.map((o) => o.id) ?? []);
+        if (!newOptions.every((o) => savedIds.has(o.id))) {
+            throw new Error(
+                `property group "${groupName}" could not be saved (status ${response.status})`
+            );
+        }
+        logger.warn(`      Shopware reported an error, but saved property group "${groupName}"`, {
+            cli: true,
+        });
+        return group;
     }
 
     /**

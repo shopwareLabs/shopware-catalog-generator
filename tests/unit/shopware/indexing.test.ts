@@ -3,6 +3,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import type { IndexerRun } from "../../../src/shopware/indexing.js";
 
 import {
+    FALLBACK_INDEXERS,
     INDEXING_PROGRESS_EVERY,
     listIndexers,
     logIndexingProgress,
@@ -10,6 +11,7 @@ import {
     PRODUCT_INDEX_RANGES,
     readAutoIncrementBounds,
     reindexShop,
+    streamsBeforeProducts,
     runIndexer,
     runIndexerInRanges,
     splitOffsetRanges,
@@ -52,8 +54,19 @@ describe("listIndexers", () => {
         expect(await listIndexers(api)).toEqual(["product.indexer", "category.indexer"]);
     });
 
-    test("returns an empty list when the shop sends no indexers", async () => {
-        expect(await listIndexers(new MockApiHelpers())).toEqual([]);
+    test("falls back to the known names when the shop lists no indexers (6.5)", async () => {
+        const api = new MockApiHelpers();
+        api.mockGetResponse("_action/cache_info", { environment: "prod", httpCache: true });
+
+        expect(await listIndexers(api)).toEqual([...FALLBACK_INDEXERS]);
+    });
+});
+
+describe("FALLBACK_INDEXERS", () => {
+    test("indexes streams first and products twice (6.5 maps streams before category trees)", () => {
+        const names = FALLBACK_INDEXERS.filter((name) => /^product(_stream)?\.indexer$/.test(name));
+        expect(names).toEqual(["product_stream.indexer", "product.indexer", "product.indexer"]);
+        expect(streamsBeforeProducts(FALLBACK_INDEXERS)).toEqual([...FALLBACK_INDEXERS]);
     });
 });
 
@@ -153,6 +166,25 @@ function failIndexers(api: MockApiHelpers, errors: Record<string, Error>): void 
     };
 }
 
+describe("streamsBeforeProducts", () => {
+    test("moves the stream indexer in front of the product indexer", () => {
+        expect(
+            streamsBeforeProducts(["a", "product.indexer", "b", "product_stream.indexer", "c"])
+        ).toEqual(["a", "product_stream.indexer", "product.indexer", "b", "c"]);
+    });
+
+    test("keeps an order that is already right or has only one of them", () => {
+        const right = ["product_stream.indexer", "a", "product.indexer"];
+        expect(streamsBeforeProducts(right).indexOf("product_stream.indexer")).toBeLessThan(
+            streamsBeforeProducts(right).indexOf("product.indexer")
+        );
+        expect(streamsBeforeProducts(["a", "product.indexer"])).toEqual(["a", "product.indexer"]);
+        expect(streamsBeforeProducts(["product_stream.indexer"])).toEqual([
+            "product_stream.indexer",
+        ]);
+    });
+});
+
 describe("reindexShop", () => {
     test("runs every indexer of the shop one after another", async () => {
         const { api, calls } = apiWithIterations({
@@ -171,6 +203,18 @@ describe("reindexShop", () => {
             "_action/indexing/product.indexer",
             "_action/indexing/category.indexer",
         ]);
+    });
+
+    test("indexes a 6.5 shop, which does not list its indexers", async () => {
+        const { api, calls } = apiWithIterations({});
+
+        await reindexShop(api);
+
+        const endpoints = calls.map((call) => call.endpoint);
+        expect(endpoints).toContain("_action/indexing/product.indexer");
+        expect(endpoints).toContain("_action/indexing/category.indexer");
+        expect(endpoints).not.toContain("_action/indexing/media.indexer");
+        expect(endpoints).toHaveLength(FALLBACK_INDEXERS.length - 1);
     });
 
     test("skips media.indexer, which an import does not need", async () => {
