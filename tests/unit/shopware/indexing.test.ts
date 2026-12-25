@@ -11,6 +11,7 @@ import {
     PRODUCT_INDEX_RANGES,
     readAutoIncrementBounds,
     reindexShop,
+    streamsBeforeProducts,
     runIndexer,
     runIndexerInRanges,
     splitOffsetRanges,
@@ -58,6 +59,14 @@ describe("listIndexers", () => {
         api.mockGetResponse("_action/cache_info", { environment: "prod", httpCache: true });
 
         expect(await listIndexers(api)).toEqual([...FALLBACK_INDEXERS]);
+    });
+});
+
+describe("FALLBACK_INDEXERS", () => {
+    test("indexes streams first and products twice (6.5 maps streams before category trees)", () => {
+        const names = FALLBACK_INDEXERS.filter((name) => /^product(_stream)?\.indexer$/.test(name));
+        expect(names).toEqual(["product_stream.indexer", "product.indexer", "product.indexer"]);
+        expect(streamsBeforeProducts(FALLBACK_INDEXERS)).toEqual([...FALLBACK_INDEXERS]);
     });
 });
 
@@ -156,6 +165,25 @@ function failIndexers(api: MockApiHelpers, errors: Record<string, Error>): void 
         return post<T>(endpoint, body);
     };
 }
+
+describe("streamsBeforeProducts", () => {
+    test("moves the stream indexer in front of the product indexer", () => {
+        expect(
+            streamsBeforeProducts(["a", "product.indexer", "b", "product_stream.indexer", "c"])
+        ).toEqual(["a", "product_stream.indexer", "product.indexer", "b", "c"]);
+    });
+
+    test("keeps an order that is already right or has only one of them", () => {
+        const right = ["product_stream.indexer", "a", "product.indexer"];
+        expect(streamsBeforeProducts(right).indexOf("product_stream.indexer")).toBeLessThan(
+            streamsBeforeProducts(right).indexOf("product.indexer")
+        );
+        expect(streamsBeforeProducts(["a", "product.indexer"])).toEqual(["a", "product.indexer"]);
+        expect(streamsBeforeProducts(["product_stream.indexer"])).toEqual([
+            "product_stream.indexer",
+        ]);
+    });
+});
 
 describe("reindexShop", () => {
     test("runs every indexer of the shop one after another", async () => {

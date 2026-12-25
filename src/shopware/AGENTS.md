@@ -203,6 +203,12 @@ same offset for about a minute (2+4+8+16+32 s), which only repeats one batch. A 
 (sw-dev recreates its Caddy container whenever a lane starts) otherwise ended a 100k reindex
 after 17 minutes. Long indexers log a line every `INDEXING_PROGRESS_EVERY` (1,000) batches.
 
+**Order:** `product_stream.indexer` runs before `product.indexer`. The product indexer writes
+`product_stream_mapping` only for streams whose `api_filter` is built, and Shopware registers the
+two the other way round, so the streams of a first import would get no mappings. On 6.5
+`product.indexer` runs twice, because it maps streams before it builds the category tree.
+`reindex_in_lane` in `test-e2e.sh` does the same.
+
 **6.5:** its `cache_info` has no `indexers` field, so `listIndexers()` returns `FALLBACK_INDEXERS`
 (6.5's registry). The indexing route itself works the same and answers `finish: true` for an
 unknown name.
