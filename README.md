@@ -177,7 +177,7 @@ bun run cache:clear -- outdoor                                 # move a store's 
 Supported: **Shopware 6.6 and newer**. 6.5 runs, but is best-effort (a warning is printed).
 
 The six templates were generated with generator **2.0.0** and tested end to end (upload, all
-post-processors, indexing, data verification, storefront domains) on **2026-12-25**:
+post-processors, indexing, data verification, storefront domains) on **2026-12-25** (trunk: **2026-12-29**):
 
 | Lane    | Shopware                                                     | Result                                |
 | ------- | ------------------------------------------------------------ | ------------------------------------- |
@@ -185,7 +185,7 @@ post-processors, indexing, data verification, storefront domains) on **2026-12-2
 | `66`    | 6.6.10.34                                                    | ✅ all 6 pass (6.7+ features skipped) |
 | `67`    | 6.7.17.0                                                     | ✅ all 6 pass                         |
 | `68`    | 6.7 development build with the 6.8 feature flag (`v6.8.0.0`) | ✅ all 6 pass                         |
-| `trunk` | 6.7 development build (`6.7.9999999-dev`)                    | Not retested on this date             |
+| `trunk` | 6.7 development build (`6.7.9999999-dev`)                    | ✅ all 6 pass                         |
 
 Each template's `template.json` records the results of earlier runs.
 
