@@ -1,7 +1,7 @@
 import type { Schemas } from "./admin-client.js";
 import type { SearchResult } from "./api-types.js";
 
-import { isTransientShopwareSyncError, logger, sleep } from "../utils/index.js";
+import { ConcurrencyLimiter, isTransientShopwareSyncError, logger, sleep } from "../utils/index.js";
 import { ShopwareClient } from "./client.js";
 
 /** Media file checked by the orphaned product media cleanup */
@@ -9,7 +9,6 @@ interface OrphanCandidateMedia {
     id: string;
     fileName: string;
     mediaFolderId: string | null;
-    productMedia?: { id: string }[];
 }
 
 /** Product with the SalesChannels it is visible in */
@@ -52,6 +51,10 @@ const MEDIA_PREVIEW_LIMIT = 20;
 const DELETE_BATCH_SIZE = 250;
 const PROPERTY_GROUP_DELETE_BATCH = 50;
 const PROPERTY_OPTION_DELETE_BATCH = 100;
+/** Products read at once to find used options before the rest is checked option by option */
+const USED_OPTION_SAMPLE_SIZE = 500;
+/** Parallel "does any product use this option" searches */
+const USED_OPTION_CONCURRENCY = 4;
 
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -64,10 +67,6 @@ function buildMediaFolderFilters(productMediaFolderId: string | null): Record<st
         return [noFolder];
     }
     return [{ type: "equals", field: "mediaFolderId", value: productMediaFolderId }, noFolder];
-}
-
-function isOrphanedMedia(media: OrphanCandidateMedia): boolean {
-    return !media.productMedia || media.productMedia.length === 0;
 }
 
 function describeMediaFolder(media: OrphanCandidateMedia): string {
@@ -86,20 +85,6 @@ function logOrphanedMediaPreview(orphanedMedia: OrphanCandidateMedia[]): void {
     if (orphanedMedia.length > MEDIA_PREVIEW_LIMIT) {
         logger.info(`  ... and ${orphanedMedia.length - MEDIA_PREVIEW_LIMIT} more`);
     }
-}
-
-/**
- * Add the IDs that are not in the set yet.
- * @returns Number of newly added IDs
- */
-function addNewIds(target: Set<string>, items: Array<{ id: string }> = []): number {
-    let added = 0;
-    for (const { id } of items) {
-        if (target.has(id)) continue;
-        target.add(id);
-        added++;
-    }
-    return added;
 }
 
 /** A group is unused when none of its options is used by a product (or it has no options) */
@@ -342,12 +327,7 @@ export class ShopwareCleanup extends ShopwareClient {
             return 0;
         }
 
-        const allMedia = await this.fetchProductMediaCandidates();
-        logger.info(`Found ${allMedia.length} media files (in Product Media folder or no folder)`);
-
-        const orphanedMedia = allMedia.filter(isOrphanedMedia);
-        const usedCount = allMedia.length - orphanedMedia.length;
-        logger.info(`${usedCount} media files are linked to products (keeping)`);
+        const orphanedMedia = await this.fetchOrphanedProductMedia();
         logger.info(`${orphanedMedia.length} media files are orphaned (no product link)`);
 
         if (orphanedMedia.length === 0) {
@@ -372,8 +352,11 @@ export class ShopwareCleanup extends ShopwareClient {
         return deleted;
     }
 
-    /** Media in the Product Media folder or without any folder, with their product links */
-    private async fetchProductMediaCandidates(): Promise<OrphanCandidateMedia[]> {
+    /**
+     * Media in the Product Media folder or without any folder that no product links.
+     * Shopware filters, because one file of a scaled catalog has thousands of product links.
+     */
+    private async fetchOrphanedProductMedia(): Promise<OrphanCandidateMedia[]> {
         const productMediaFolderId = await this.getProductMediaFolderId();
 
         logger.info("Searching for orphaned product media...");
@@ -386,8 +369,10 @@ export class ShopwareCleanup extends ShopwareClient {
                 return data as { data?: OrphanCandidateMedia[]; total?: number };
             },
             {
-                filter: [{ type: "or", queries: buildMediaFolderFilters(productMediaFolderId) }],
-                associations: { productMedia: {} },
+                filter: [
+                    { type: "or", queries: buildMediaFolderFilters(productMediaFolderId) },
+                    { type: "equals", field: "productMedia.id", value: null },
+                ],
             }
         );
     }
@@ -698,43 +683,59 @@ export class ShopwareCleanup extends ShopwareClient {
         logger.info(`  [Pagination] Complete: ${allItems.length} total items fetched.`);
         return allItems;
     }
+
     /**
-     * Collect all used property option IDs from products (with pagination)
+     * Which of these options any product uses, as property or variant option.
+     * One page of products settles small shops and the common options. The remaining options
+     * are checked one by one, so the time depends on the options and not on the products.
      */
-    private async collectUsedPropertyOptionIds(): Promise<Set<string>> {
+    private async collectUsedPropertyOptionIds(optionIds: string[]): Promise<Set<string>> {
         logger.info("  Collecting used property options from products...");
-        const allProducts = await this.fetchAllPages<ProductWithPropertiesAndOptions>(
-            async (body) => {
-                const { data } = await this.getClient().invoke(
-                    "searchProduct post /search/product",
-                    { body }
-                );
-                return data as { data?: ProductWithPropertiesAndOptions[]; total?: number };
-            },
-            {
-                associations: {
-                    properties: {},
-                    options: {},
-                },
-            }
+        const sample = await this.searchProducts<ProductWithPropertiesAndOptions>({
+            limit: USED_OPTION_SAMPLE_SIZE,
+            associations: { properties: {}, options: {} },
+        });
+        const usedOptionIds = new Set(
+            sample.flatMap((p) => [...(p.properties ?? []), ...(p.options ?? [])]).map((o) => o.id)
         );
-
-        const usedOptionIds = new Set<string>();
-        let propertiesCount = 0;
-        let optionsCount = 0;
-
-        for (const product of allProducts) {
-            propertiesCount += addNewIds(usedOptionIds, product.properties);
-            optionsCount += addNewIds(usedOptionIds, product.options);
+        if (sample.length < USED_OPTION_SAMPLE_SIZE) {
+            return usedOptionIds;
         }
 
-        logger.info(
-            `  Found ${usedOptionIds.size} property options used by ${allProducts.length} products`
+        const unseen = [...new Set(optionIds)].filter((id) => !usedOptionIds.has(id));
+        logger.info(`  Checking ${unseen.length} property options one by one...`);
+        const limiter = new ConcurrencyLimiter(USED_OPTION_CONCURRENCY);
+        const checks = await limiter.all(
+            unseen.map((id) => async () => ({ id, used: await this.isPropertyOptionUsed(id) }))
         );
-        logger.info(
-            `    (${propertiesCount} from properties, ${optionsCount} from variant options)`
-        );
+        for (const { id } of checks.filter((check) => check.used)) {
+            usedOptionIds.add(id);
+        }
         return usedOptionIds;
+    }
+
+    private async isPropertyOptionUsed(optionId: string): Promise<boolean> {
+        for (const field of ["properties.id", "options.id"]) {
+            const products = await this.searchProducts<{ id: string }>({
+                limit: 1,
+                filter: [{ type: "equals", field, value: optionId }],
+                includes: { product: ["id"] },
+            });
+            if (products.length > 0) return true;
+        }
+        return false;
+    }
+
+    /** One product search. Throws without a result list: "no answer" must not read as "unused". */
+    private async searchProducts<T>(body: Record<string, unknown>): Promise<T[]> {
+        const { data } = await this.getClient().invoke("searchProduct post /search/product", {
+            body,
+        });
+        const products = (data as { data?: T[] } | null)?.data;
+        if (!products) {
+            throw new Error("Product search returned no result list");
+        }
+        return products;
     }
 
     /**
@@ -815,7 +816,9 @@ export class ShopwareCleanup extends ShopwareClient {
             return 0;
         }
 
-        const usedOptionIds = await this.collectUsedPropertyOptionIds();
+        const usedOptionIds = await this.collectUsedPropertyOptionIds(
+            allGroups.flatMap((group) => (group.options ?? []).map((option) => option.id))
+        );
         const unusedGroups = allGroups.filter((group) =>
             isUnusedPropertyGroup(group, usedOptionIds)
         );
@@ -865,7 +868,9 @@ export class ShopwareCleanup extends ShopwareClient {
             return 0;
         }
 
-        const usedOptionIds = await this.collectUsedPropertyOptionIds();
+        const usedOptionIds = await this.collectUsedPropertyOptionIds(
+            allOptions.map((option) => option.id)
+        );
         const unusedOptions = allOptions.filter((opt) => !usedOptionIds.has(opt.id));
 
         logger.info(`${unusedOptions.length} property options are unused`);

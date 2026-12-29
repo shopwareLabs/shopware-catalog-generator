@@ -5,6 +5,7 @@
 import { describe, expect, mock, test } from "bun:test";
 
 import { ShopwareCleanup } from "../../../src/shopware/cleanup.js";
+import { createMockAdminClientWithInvoke } from "../../mocks/index.js";
 
 // =============================================================================
 // Test Setup
@@ -365,27 +366,18 @@ describe("ShopwareCleanup", () => {
                         id: "media-1",
                         fileName: "product-image-1",
                         mediaFolderId: "folder-1",
-                        productMedia: [],
-                    },
-                    {
-                        id: "media-2",
-                        fileName: "product-image-2",
-                        mediaFolderId: "folder-1",
-                        productMedia: [{ id: "pm-1" }],
                     },
                     {
                         id: "media-3",
                         fileName: "product-image-3",
                         mediaFolderId: null,
-                        productMedia: [],
                     },
                 ],
-                total: 3,
+                total: 2,
             });
 
             const count = await cleanup.deleteOrphanedProductMedia(true);
 
-            // Should report 2 orphaned (media-1 and media-3 have no productMedia)
             expect(count).toBe(2);
 
             // No delete calls should be made in dry run
@@ -402,13 +394,11 @@ describe("ShopwareCleanup", () => {
                         id: "media-1",
                         fileName: "orphan-1",
                         mediaFolderId: "folder-1",
-                        productMedia: [],
                     },
                     {
                         id: "media-2",
                         fileName: "orphan-2",
                         mediaFolderId: null,
-                        productMedia: [],
                     },
                 ],
                 total: 2,
@@ -671,7 +661,6 @@ function makeMedia(count: number, prefix = "media"): Array<Record<string, unknow
         id: `${prefix}-${i}`,
         fileName: `${prefix}-file-${i}`,
         mediaFolderId: null,
-        productMedia: [],
     }));
 }
 
@@ -691,8 +680,10 @@ describe("ShopwareCleanup orphaned media details", () => {
                     { type: "equals", field: "mediaFolderId", value: null },
                 ],
             },
+            { type: "equals", field: "productMedia.id", value: null },
         ]);
-        expect(body.associations).toEqual({ productMedia: {} });
+        // One file of a scaled catalog has thousands of product links
+        expect(body.associations).toBeUndefined();
     });
 
     test("only searches media without folder when there is no product media folder", async () => {
@@ -707,29 +698,16 @@ describe("ShopwareCleanup orphaned media details", () => {
         const body = searchBody(mockClient, "searchMedia");
         expect(body.filter).toEqual([
             { type: "or", queries: [{ type: "equals", field: "mediaFolderId", value: null }] },
+            { type: "equals", field: "productMedia.id", value: null },
         ]);
     });
 
     test("returns 0 without deleting when every media is linked to a product", async () => {
         const { cleanup, mockClient } = createTestableCleanup();
-        mockClient.mockSearchResponse("media", {
-            data: [{ id: "m-1", fileName: "a", mediaFolderId: null, productMedia: [{ id: "pm" }] }],
-            total: 1,
-        });
+        mockClient.mockSearchResponse("media", { data: [], total: 0 });
 
         expect(await cleanup.deleteOrphanedProductMedia(false)).toBe(0);
         expect(deletedPathIds(mockClient)).toEqual([]);
-    });
-
-    test("treats media without productMedia association as orphaned", async () => {
-        const { cleanup, mockClient } = createTestableCleanup();
-        mockClient.mockSearchResponse("media", {
-            data: [{ id: "m-1", fileName: "a", mediaFolderId: "f" }],
-            total: 1,
-        });
-
-        expect(await cleanup.deleteOrphanedProductMedia(false)).toBe(1);
-        expect(deletedPathIds(mockClient)).toEqual(["m-1"]);
     });
 
     test("dry run with many orphans returns the full count", async () => {
@@ -925,6 +903,63 @@ describe("ShopwareCleanup unused property options", () => {
         expect(await cleanup.deleteUnusedPropertyOptions(false)).toBe(250);
         expect(syncOperations(mockClient).map((op) => op.payload.length)).toEqual([100, 100, 50]);
         expect(syncOperations(mockClient)[1]?.payload[0]).toEqual({ id: "o-100" });
+    });
+});
+
+describe("ShopwareCleanup used options in shops with many products", () => {
+    type ProductSearch = {
+        associations?: unknown;
+        filter?: Array<{ field: string; value: string }>;
+    };
+
+    /** Full first product page that uses o-common; other options are answered per search */
+    function setup(answer: (field: string, optionId: string) => unknown) {
+        const searches: ProductSearch[] = [];
+        const deleted: string[] = [];
+        const options = ["o-common", "o-property", "o-variant", "o-unused"].map((id) => ({ id }));
+        const page = Array.from({ length: 500 }, (_, i) => ({
+            id: `p-${i}`,
+            properties: [{ id: "o-common" }],
+        }));
+        const client = createMockAdminClientWithInvoke(async (operation, { body }) => {
+            if (operation.includes("/search/property-group-option")) {
+                return { data: { data: options } };
+            }
+            if (operation.includes("/search/product")) {
+                const search = body as ProductSearch;
+                searches.push(search);
+                const filter = search.filter?.[0];
+                return { data: filter ? answer(filter.field, filter.value) : { data: page } };
+            }
+            const operations = body as SyncOperationBody[];
+            deleted.push(...operations.flatMap((op) => op.payload.map(({ id }) => id)));
+            return { data: {} };
+        });
+        return { cleanup: new ShopwareCleanup(client), searches, deleted };
+    }
+
+    test("checks options the first page does not use one by one", async () => {
+        const { cleanup, searches, deleted } = setup((field, id) => {
+            const used =
+                (field === "properties.id" && id === "o-property") ||
+                (field === "options.id" && id === "o-variant");
+            return { data: used ? [{ id: "p" }] : [] };
+        });
+
+        expect(await cleanup.deleteUnusedPropertyOptions(false)).toBe(1);
+
+        expect(deleted).toEqual(["o-unused"]);
+        expect(searches.filter((search) => search.associations)).toHaveLength(1);
+        const checked = searches.flatMap((search) => search.filter ?? []).map((f) => f.value);
+        expect(checked).not.toContain("o-common");
+        expect(checked).toHaveLength(5);
+    });
+
+    test("deletes nothing when a check gets no result list", async () => {
+        const { cleanup, deleted } = setup(() => null);
+
+        await expect(cleanup.deleteUnusedPropertyOptions(false)).rejects.toThrow("no result list");
+        expect(deleted).toEqual([]);
     });
 });
 
