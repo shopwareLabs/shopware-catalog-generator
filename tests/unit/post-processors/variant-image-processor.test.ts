@@ -275,6 +275,11 @@ describe("VariantImageProcessor", () => {
             { id: "pm-2" },
         ]);
         expect(operation(mockApi, "delete-media")?.payload).toEqual([{ id: "m-1" }]);
+        // Colour images other products still show stay
+        const [search] = mockApi.getCallsByEndpoint("search/media");
+        expect(JSON.stringify(search?.body)).toContain(
+            '{"type":"equals","field":"productMedia.id","value":null}'
+        );
     });
 });
 

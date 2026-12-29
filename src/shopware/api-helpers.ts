@@ -800,6 +800,31 @@ export async function searchAllByEqualsAny<T extends object>(
 }
 
 /**
+ * The given media that no product links. Shopware does not refuse to delete a file that is in
+ * use: it deletes every `product_media` row of the file with it, also those of other
+ * SalesChannels. So remove the own links first, then delete only what this returns.
+ */
+export async function findMediaWithoutProducts(
+    context: ShopwareRequestContext,
+    mediaIds: string[]
+): Promise<string[]> {
+    const unused: string[] = [];
+    for (const ids of chunkArray(mediaIds, 100)) {
+        const media = await searchAllByFilter<{ id: string }>(
+            context,
+            "media",
+            [
+                { type: "equalsAny", field: "id", value: ids },
+                { type: "equals", field: "productMedia.id", value: null },
+            ],
+            { includes: { media: ["id"] } }
+        );
+        unused.push(...media.map((m) => m.id));
+    }
+    return unused;
+}
+
+/**
  * Products only this SalesChannel shows. Products it shares with others (gift card, media
  * showcase) are left out, so a cleanup does not remove their images or reviews everywhere.
  */

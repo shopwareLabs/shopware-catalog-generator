@@ -36,7 +36,7 @@ import {
     colorFamilyOptionId,
     variantMediaTexts,
 } from "../fixtures/index.js";
-import { searchAllByEqualsAny } from "../shopware/api-helpers.js";
+import { findMediaWithoutProducts, searchAllByEqualsAny } from "../shopware/api-helpers.js";
 import {
     ConcurrencyLimiter,
     deterministicUUID,
@@ -191,19 +191,10 @@ class VariantImageProcessorImpl implements PostProcessor {
                 "product_media",
                 productMedia.map((m) => m.id)
             );
-            const media = await searchAllByEqualsAny<{ id: string }>(
-                context,
-                "media",
-                "id",
-                mediaIds,
-                { includes: { media: ["id"] } }
-            );
-            await context.api.deleteEntities(
-                "media",
-                media.map((m) => m.id)
-            );
-            logger.info(`    ✓ Deleted ${media.length} colour images`, { cli: true });
-            return done(productMedia.length + media.length);
+            const unusedMediaIds = await findMediaWithoutProducts(context, mediaIds);
+            await context.api.deleteEntities("media", unusedMediaIds);
+            logger.info(`    ✓ Deleted ${unusedMediaIds.length} colour images`, { cli: true });
+            return done(productMedia.length + unusedMediaIds.length);
         } catch (error) {
             errors.push(`Cleanup failed: ${errorMessage(error)}`);
             return done(0);
