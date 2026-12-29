@@ -320,6 +320,33 @@ describe("PromotionProcessor", () => {
             expect(deleteCall).toBeDefined();
         });
 
+        test("only unlinks promotions that other SalesChannels use", async () => {
+            const { context, mockApi } = createTestContext();
+            const own = { id: "link-own", salesChannelId: context.salesChannelId };
+            const other = { id: "link-other", salesChannelId: "other-sc" };
+            mockApi.mockSearchResponse("promotion", [
+                { id: "shared", code: "WELCOME10", salesChannels: [own, other] },
+                { id: "own-only", code: "SUMMER20", salesChannels: [{ ...own, id: "link-2" }] },
+                { id: "foreign", code: "SAVE15", salesChannels: [other] },
+            ]);
+
+            const result = await PromotionProcessor.cleanup!(context);
+
+            const deletes = mockApi
+                .getCallsByEndpoint("_action/sync")
+                .flatMap((c) =>
+                    Object.values(
+                        c.body as Record<string, { entity: string; payload: Array<{ id: string }> }>
+                    )
+                )
+                .map((op) => [op.entity, op.payload.map((row) => row.id)]);
+            expect(deletes).toEqual([
+                ["promotion", ["own-only"]],
+                ["promotion_sales_channel", ["link-own"]],
+            ]);
+            expect(result.deleted).toBe(2);
+        });
+
         test("finds promotions by code, so translated names do not matter", async () => {
             const { context, mockApi } = createTestContext();
             mockApi.mockSearchResponse("promotion", []);

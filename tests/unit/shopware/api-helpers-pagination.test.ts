@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
     findCategoryIdByName,
-    getAllSalesChannelProductIds,
+    getOwnSalesChannelProductIds,
     getSalesChannelNavigationCategoryId,
     searchAllByEqualsAny,
     searchAllByFilter,
@@ -111,12 +111,12 @@ describe("shopware api pagination helpers", () => {
         expect(mockApi.getCallsByEndpoint("search/product-review")).toHaveLength(3);
     });
 
-    test("getAllSalesChannelProductIds returns mapped product ids", async () => {
+    test("getOwnSalesChannelProductIds returns mapped product ids", async () => {
         const mockApi = createMockApiHelpers();
         mockApi.mockSearchResponse("product", [{ id: "p1" }, { id: "p2" }]);
         const context = createContext(mockApi);
 
-        const ids = await getAllSalesChannelProductIds(context);
+        const ids = await getOwnSalesChannelProductIds(context);
         expect(ids).toEqual(["p1", "p2"]);
     });
 });

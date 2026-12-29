@@ -799,17 +799,39 @@ export async function searchAllByEqualsAny<T extends object>(
     return results;
 }
 
-export async function getAllSalesChannelProductIds(
+/**
+ * Products only this SalesChannel shows. Products it shares with others (gift card, media
+ * showcase) are left out, so a cleanup does not remove their images or reviews everywhere.
+ */
+export async function getOwnSalesChannelProductIds(
     context: SalesChannelSearchContext
 ): Promise<string[]> {
-    const products = await searchAllByFilter<{ id: string }>(context, "product", [
+    const products = await searchAllByFilter<{
+        id: string;
+        visibilities?: Array<{ salesChannelId: string }>;
+    }>(
+        context,
+        "product",
+        [
+            {
+                type: "equals",
+                field: "visibilities.salesChannelId",
+                value: context.salesChannelId,
+            },
+        ],
         {
-            type: "equals",
-            field: "visibilities.salesChannelId",
-            value: context.salesChannelId,
-        },
-    ]);
-    return products.map((product) => product.id);
+            associations: { visibilities: {} },
+            includes: {
+                product: ["id", "visibilities"],
+                product_visibility: ["salesChannelId"],
+            },
+        }
+    );
+    return products
+        .filter((product) =>
+            (product.visibilities ?? []).every((v) => v.salesChannelId === context.salesChannelId)
+        )
+        .map((product) => product.id);
 }
 
 /**

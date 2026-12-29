@@ -1561,6 +1561,10 @@ bun run cleanup:media                                      # Delete orphaned pro
 products of the cached hydrated blueprint by ID (variant children cascade), even when the
 SalesChannel no longer exists. Otherwise a new upload would reuse them with their old variants.
 
+**Shared entities:** the gift card, the media showcase and the demo promotions belong to several
+stores. A cleanup only removes them from its own SalesChannel. Their images and reviews stay, and
+entities another SalesChannel uses are not deleted.
+
 **Processor-specific cleanup:** Use `--processors=<list>` to cleanup only entities created by specific
 post-processors. Each processor implements its own `cleanup()` method that knows how to remove its entities.
 Every processor except `translations` has a cleanup; `--processors=all` selects all of them. Names

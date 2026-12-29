@@ -12,6 +12,12 @@ interface OrphanCandidateMedia {
     productMedia?: { id: string }[];
 }
 
+/** Product with the SalesChannels it is visible in */
+interface ProductWithVisibilities {
+    id: string;
+    visibilities?: Array<{ id: string; salesChannelId: string }>;
+}
+
 interface ProductWithPropertiesAndOptions {
     id: string;
     properties?: Array<{ id: string }>;
@@ -464,7 +470,8 @@ export class ShopwareCleanup extends ShopwareClient {
     }
 
     /**
-     * Delete all products visible in a SalesChannel
+     * Delete the products of a SalesChannel. Products that other SalesChannels show too
+     * (gift card, media showcase) stay and only lose their visibility here.
      * @param salesChannelId - The SalesChannel ID
      * @returns Number of deleted products
      */
@@ -474,15 +481,42 @@ export class ShopwareCleanup extends ShopwareClient {
         }
 
         logger.info(`Finding products in SalesChannel...`);
-        const products = await this.fetchAllPages<Schemas["Product"]>(
+        const products = await this.fetchProductsWithVisibilities(salesChannelId);
+        if (products.length === 0) {
+            logger.info(`No products found in SalesChannel.`);
+            return 0;
+        }
+
+        const isShared = (product: ProductWithVisibilities): boolean =>
+            (product.visibilities ?? []).some((v) => v.salesChannelId !== salesChannelId);
+        const ownProductIds = products.filter((p) => !isShared(p)).map((p) => p.id);
+        const sharedVisibilityIds = products
+            .filter(isShared)
+            .flatMap((p) => p.visibilities ?? [])
+            .filter((v) => v.salesChannelId === salesChannelId)
+            .map((v) => v.id);
+
+        logger.info(`Deleting ${ownProductIds.length} products from SalesChannel...`);
+        await this.deleteInBatches("product", ownProductIds, DELETE_BATCH_SIZE);
+        await this.deleteInBatches("product_visibility", sharedVisibilityIds, DELETE_BATCH_SIZE);
+
+        logger.info(
+            `Deleted ${ownProductIds.length} products, kept ${sharedVisibilityIds.length} shared with other SalesChannels.`
+        );
+        return ownProductIds.length;
+    }
+
+    /** Products visible in a SalesChannel, with every SalesChannel they are visible in */
+    private async fetchProductsWithVisibilities(
+        salesChannelId: string
+    ): Promise<ProductWithVisibilities[]> {
+        return this.fetchAllPages<ProductWithVisibilities>(
             async (body) => {
                 const { data } = await this.getClient().invoke(
                     "searchProduct post /search/product",
-                    {
-                        body,
-                    }
+                    { body }
                 );
-                return data as { data?: Schemas["Product"][]; total?: number };
+                return data as { data?: ProductWithVisibilities[]; total?: number };
             },
             {
                 filter: [
@@ -492,24 +526,13 @@ export class ShopwareCleanup extends ShopwareClient {
                         value: salesChannelId,
                     },
                 ],
+                associations: { visibilities: {} },
+                includes: {
+                    product: ["id", "visibilities"],
+                    product_visibility: ["id", "salesChannelId"],
+                },
             }
         );
-
-        if (products.length === 0) {
-            logger.info(`No products found in SalesChannel.`);
-            return 0;
-        }
-
-        logger.info(`Deleting ${products.length} products from SalesChannel...`);
-
-        await this.deleteInBatches(
-            "product",
-            products.map((p) => p.id),
-            DELETE_BATCH_SIZE
-        );
-
-        logger.info(`Deleted ${products.length} products.`);
-        return products.length;
     }
 
     /**

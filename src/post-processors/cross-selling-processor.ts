@@ -18,7 +18,7 @@ import type {
 } from "./index.js";
 
 import {
-    getAllSalesChannelProductIds,
+    getOwnSalesChannelProductIds,
     searchAllByEqualsAny,
     searchAllByFilter,
 } from "../shopware/api-helpers.js";
@@ -367,7 +367,7 @@ class CrossSellingProcessorImpl implements PostProcessor {
         context: PostProcessorContext,
         progress: { deleted: number }
     ): Promise<string[]> {
-        const productIds = await getAllSalesChannelProductIds(context);
+        const productIds = await getOwnSalesChannelProductIds(context);
         if (productIds.length === 0) {
             logger.info("    No products found in SalesChannel", { cli: true });
             return [];

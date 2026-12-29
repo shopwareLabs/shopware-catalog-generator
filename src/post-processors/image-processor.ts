@@ -21,7 +21,7 @@ import type {
 } from "./index.js";
 
 import { productMediaTexts } from "../fixtures/index.js";
-import { getAllSalesChannelProductIds, searchAllByEqualsAny } from "../shopware/api-helpers.js";
+import { getOwnSalesChannelProductIds, searchAllByEqualsAny } from "../shopware/api-helpers.js";
 import {
     apiPost,
     ConcurrencyLimiter,
@@ -384,7 +384,7 @@ class ImageProcessorImpl implements PostProcessor {
 
         try {
             // Step 1: Get all products in this SalesChannel
-            const productIds = await getAllSalesChannelProductIds(context);
+            const productIds = await getOwnSalesChannelProductIds(context);
 
             if (productIds.length === 0) {
                 logger.info(`    No products found in SalesChannel`, { cli: true });

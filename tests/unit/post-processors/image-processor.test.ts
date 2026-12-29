@@ -503,6 +503,26 @@ describe("ImageProcessor", () => {
             expect(mockApi.deleteEntitiesMock).toHaveBeenCalled();
             expect(mockApi.deleteEntityMock).toHaveBeenCalled();
         });
+
+        test("keeps the images of products that other SalesChannels show", async () => {
+            const { context, mockApi } = createTestContext({
+                blueprint: createTestBlueprint(),
+                dryRun: false,
+            });
+            const own = { salesChannelId: context.salesChannelId };
+            mockApi.mockSearchResponse("product", [
+                { id: "p1", visibilities: [own] },
+                { id: "gift-card", visibilities: [own, { salesChannelId: "other-sc" }] },
+            ]);
+            mockApi.mockSearchResponse("product-media", []);
+            mockApi.mockSearchResponse("category", []);
+
+            await ImageProcessor.cleanup(context);
+
+            const [search] = mockApi.getCallsByEndpoint("search/product-media");
+            expect(JSON.stringify(search?.body)).toContain('"p1"');
+            expect(JSON.stringify(search?.body)).not.toContain("gift-card");
+        });
     });
 });
 

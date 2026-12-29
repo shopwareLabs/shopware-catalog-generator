@@ -170,6 +170,37 @@ describe("ShopwareCleanup", () => {
             expect(deleteOp.payload).toHaveLength(3);
         });
 
+        test("keeps products other SalesChannels show and removes only the visibility", async () => {
+            const { cleanup, mockClient } = createTestableCleanup();
+            const own = { id: "vis-own", salesChannelId: "sc-123" };
+            mockClient.mockSearchResponse("product", {
+                data: [
+                    { id: "prod-1", visibilities: [{ ...own, id: "vis-1" }] },
+                    {
+                        id: "shared",
+                        visibilities: [own, { id: "vis-other", salesChannelId: "sc-other" }],
+                    },
+                ],
+                total: 2,
+            });
+
+            const count = await cleanup.deleteProductsInSalesChannel("sc-123");
+
+            expect(count).toBe(1);
+            const deletes = mockClient.getCallsByOperation("sync post").map((call) => {
+                const body = (
+                    call.params as {
+                        body?: Array<{ entity: string; payload: Array<{ id: string }> }>;
+                    }
+                )?.body;
+                return [body?.[0]?.entity, body?.[0]?.payload.map((row) => row.id)];
+            });
+            expect(deletes).toEqual([
+                ["product", ["prod-1"]],
+                ["product_visibility", ["vis-own"]],
+            ]);
+        });
+
         test("deletes in syncs of 250 products (one large delete timed out)", async () => {
             const { cleanup, mockClient } = createTestableCleanup();
             const data = Array.from({ length: 300 }, (_, i) => ({ id: `prod-${i}` }));
