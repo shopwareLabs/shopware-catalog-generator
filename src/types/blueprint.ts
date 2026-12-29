@@ -194,6 +194,9 @@ export interface ProductMetadata {
      */
     imageSourceId?: string;
 
+    /** Name of that product (its image texts and file names use it, not the copy's name) */
+    imageSourceName?: string;
+
     // Variant generation
     /** Whether this product should have variants */
     isVariant: boolean;

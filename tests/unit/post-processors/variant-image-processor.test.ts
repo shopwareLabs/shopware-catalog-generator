@@ -289,7 +289,7 @@ describe("VariantImageProcessor with shared images (blueprint scale copies)", ()
         ...source,
         id: "p1-copy",
         name: "Wool Coat Series 0001",
-        metadata: { ...source.metadata, imageSourceId: "p1" },
+        metadata: { ...source.metadata, imageSourceId: "p1", imageSourceName: source.name },
     });
     const COPY_PARENT = {
         ...PARENT,
@@ -297,12 +297,12 @@ describe("VariantImageProcessor with shared images (blueprint scale copies)", ()
         children: [{ id: "copy-burgundy", options: [{ id: "o2", name: "Burgundy" }] }],
     };
 
-    function setupCopies() {
+    function setupCopies(products = [source, copy]) {
         const mockApi = createMockApiHelpers();
         mockApi.mockSearchResponse("product", [PARENT, COPY_PARENT]);
         mockApi.mockSearchResponse("media", []);
         return createTestContext({
-            blueprint: createTestBlueprint({ products: [source, copy] }),
+            blueprint: createTestBlueprint({ products }),
             cachedImages: CACHED,
             mockApi,
         });
@@ -323,6 +323,25 @@ describe("VariantImageProcessor with shared images (blueprint scale copies)", ()
             variantImageMediaId("p1", "front--burgundy"),
             variantImageMediaId("p1", "lifestyle--burgundy"),
         ]);
+    });
+
+    test("sets the galleries in a later slice that holds only copies", async () => {
+        const { context, mockApi } = setupCopies([copy]);
+
+        const result = await VariantImageProcessor.process(context);
+
+        expect(result.errors).toEqual([]);
+        expect(result.processed).toBe(1);
+        const bodies = syncBodies(mockApi);
+        const productMedia = bodies.flatMap((body) => body.variantProductMedia?.payload ?? []);
+        expect(productMedia.map((row) => [row.productId, row.mediaId])).toEqual([
+            ["copy-burgundy", variantImageMediaId("p1", "front--burgundy")],
+            ["copy-burgundy", variantImageMediaId("p1", "lifestyle--burgundy")],
+        ]);
+        // Image texts keep the source product's name, not the copy's
+        const media = JSON.stringify(bodies.flatMap((b) => b.variantImageMedia?.payload ?? []));
+        expect(media).toContain(source.name);
+        expect(media).not.toContain(copy.name);
     });
 
     test("dry run counts the copy's colour images", async () => {

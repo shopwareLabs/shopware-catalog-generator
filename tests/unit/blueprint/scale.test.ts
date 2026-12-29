@@ -177,6 +177,7 @@ describe("scaleCatalog", () => {
         expect(first?.metadata.manufacturerNumber).toBe("MPN-p1");
 
         expect(copy?.metadata.imageSourceId).toBe(first?.id);
+        expect(copy?.metadata.imageSourceName).toBe(first?.name);
         expect(copy?.metadata.priceDisplay).toBeUndefined();
         expect(copy?.metadata.manufacturerNumber).toBe("MPN-p1-1");
         expect(copy?.metaTitle).toBe(copy?.name);

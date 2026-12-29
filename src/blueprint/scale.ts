@@ -212,6 +212,7 @@ function laterCopy(
             ean: generateEan13(id),
             manufacturerNumber: `${first.metadata.manufacturerNumber}-${copy}`,
             imageSourceId: first.id,
+            imageSourceName: first.name,
             reviewCount: copyReviewCount(first.metadata.reviewCount, id),
         },
     };

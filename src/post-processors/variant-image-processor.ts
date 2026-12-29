@@ -203,7 +203,8 @@ class VariantImageProcessorImpl implements PostProcessor {
 
     /** Colour image tasks whose image is in the cache */
     private collectCachedTasks(context: PostProcessorContext): VariantImageTask[] {
-        return collectVariantImageTasks(context.blueprint, "all").filter((task) =>
+        const products = imageOwners(context.blueprint.products);
+        return collectVariantImageTasks({ products }, "all").filter((task) =>
             context.cache.images.hasImageWithView(
                 context.salesChannelName,
                 task.productId,
@@ -329,6 +330,26 @@ class VariantImageProcessorImpl implements PostProcessor {
 /** Product whose cached colour images a product uses (its image source, else itself) */
 function imageOwnerId(product: BlueprintProduct): string {
     return product.metadata.imageSourceId ?? product.id;
+}
+
+/**
+ * Products that own the colour images of `products`. Later slices of a scaled catalog hold only
+ * copies, so a source product that is not in the slice is rebuilt from its first copy (same
+ * views and colours).
+ */
+function imageOwners(products: BlueprintProduct[]): BlueprintProduct[] {
+    const owners = new Map(products.filter((p) => !p.metadata.imageSourceId).map((p) => [p.id, p]));
+    for (const copy of products) {
+        const { imageSourceId, imageSourceName, ...metadata } = copy.metadata;
+        if (!imageSourceId || owners.has(imageSourceId)) continue;
+        owners.set(imageSourceId, {
+            ...copy,
+            id: imageSourceId,
+            name: imageSourceName ?? copy.name,
+            metadata,
+        });
+    }
+    return [...owners.values()];
 }
 
 /** Gallery, cover and colour family of every colour variant of one product */
