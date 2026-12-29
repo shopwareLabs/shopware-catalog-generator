@@ -151,6 +151,12 @@ async cleanup(context: PostProcessorContext): Promise<PostProcessorCleanupResult
 
 All cleanup queries MUST filter by SalesChannel to avoid deleting entities from other SalesChannels.
 
+### Critical: Shared Media Files
+
+Stores can share image files. Shopware does not refuse to delete a file that is in use: it deletes
+every `product_media` row of the file with it, also those of other SalesChannels. Remove the own
+links first, then delete only what `findMediaWithoutProducts()` (`src/shopware/api-helpers.ts`) returns.
+
 ## Shopware Version Gating
 
 Use `context.shopware.supports("<feature>")` to leave out fields or entities an older shop
