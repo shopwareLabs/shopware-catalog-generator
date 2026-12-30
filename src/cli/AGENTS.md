@@ -301,11 +301,15 @@ bun run cleanup -- --salesChannel="music" --full --delete
 | ----------------- | ------ | ------------ | --------------------------------------------------------------- |
 | `--salesChannel`  | string | _(required)_ | SalesChannel to clean up                                        |
 | `--delete`        | flag   | `false`      | Also delete the SalesChannel itself                             |
-| `--props`         | flag   | `false`      | Also delete property groups                                     |
+| `--props`         | flag   | `false`      | Also delete the property groups that only its products use      |
 | `--manufacturers` | flag   | `false`      | Same as adding `manufacturers` to `--processors`                |
 | `--processors`    | string | _(none)_     | Cleanup specific processor entities (comma-separated, or `all`) |
 | `--full`          | flag   | `false`      | All processor cleanups, then core (add `--delete` for the SC)   |
 | `--dry-run`       | flag   | `false`      | Preview what would be deleted                                   |
+
+The core cleanup also deletes the store's page, banner and theme images that nothing shows any more.
+Use `--full --delete`: without it the pages and the theme still exist and keep their images. For
+stores that are already deleted it finds the images by file name and, with the cache, the banners.
 
 #### Global Cleanup (no SalesChannel required)
 

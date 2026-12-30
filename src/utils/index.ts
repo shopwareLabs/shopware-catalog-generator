@@ -119,6 +119,7 @@ export {
     toFixtureUrlSlug,
     toKebabCase,
     toStoreScopedName,
+    toStoreThemeName,
 } from "./strings.js";
 // UUID utilities
 export { deterministicUUID, generateAccessKey, generateUUID, productNumberFor } from "./uuid.js";

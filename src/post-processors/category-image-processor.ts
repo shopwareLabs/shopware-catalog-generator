@@ -114,8 +114,7 @@ export class CategoryImageProcessor {
         categoryName: string,
         base64Data: string
     ): Promise<boolean> {
-        const contentHash = deterministicUUID(base64Data).slice(0, 8);
-        const mediaId = categoryBannerMediaId(categoryId, contentHash);
+        const mediaId = bannerMediaIdFromImage(categoryId, base64Data);
         const currentMediaId = await this.getCategoryMediaId(context, categoryId);
         const hasFile = await mediaHasFile(context, mediaId);
         if (currentMediaId === mediaId && hasFile) {
@@ -292,6 +291,25 @@ async function assignCategoryMedia(
         error: errorText,
     });
     throw new Error(`Failed to update category with image: ${updateResponse.status}`);
+}
+
+function bannerMediaIdFromImage(categoryId: string, base64Data: string): string {
+    return categoryBannerMediaId(categoryId, deterministicUUID(base64Data).slice(0, 8));
+}
+
+/** Media ID the cached banner of a category has in Shopware, null without a cached banner */
+export function cachedBannerMediaId(
+    images: PostProcessorContext["cache"]["images"],
+    salesChannelName: string,
+    categoryId: string
+): string | null {
+    const image = images.loadImageWithView(
+        salesChannelName,
+        categoryId,
+        "banner",
+        "category_media"
+    );
+    return image ? bannerMediaIdFromImage(categoryId, image) : null;
 }
 
 /** Media ID of a category banner: one per category and image content */

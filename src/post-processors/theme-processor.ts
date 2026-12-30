@@ -18,7 +18,7 @@ import {
     detectImageFormat,
     apiPatch,
     apiPost,
-    capitalizeString,
+    toStoreThemeName,
     generateUUID,
     getContrastTextColor,
     logger,
@@ -120,7 +120,7 @@ class ThemeProcessorImpl implements PostProcessor {
             return { name: this.name, deleted: 0, errors: [], durationMs: 0 };
         }
 
-        const themeName = buildThemeName(context.salesChannelName);
+        const themeName = toStoreThemeName(context.salesChannelName);
         const childThemeId = await this.findThemeByName(context, themeName);
         if (!childThemeId) {
             logger.info(`  ⊘ No child theme "${themeName}" found`, { cli: true });
@@ -188,7 +188,7 @@ class ThemeProcessorImpl implements PostProcessor {
         parentThemeId: string,
         salesChannelName: string
     ): Promise<string | null> {
-        const themeName = buildThemeName(salesChannelName);
+        const themeName = toStoreThemeName(salesChannelName);
 
         const existing = await this.findThemeByName(context, themeName);
         if (existing) {
@@ -486,10 +486,6 @@ async function uploadThemeMediaContent(
     const format = detectImageFormat(imageBuffer);
     const response = await uploadImageWithRetry(context, mediaId, fileName, imageBuffer, format);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-}
-
-function buildThemeName(salesChannelName: string): string {
-    return `${capitalizeString(salesChannelName)} Theme`;
 }
 
 /**

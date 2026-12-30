@@ -10,16 +10,24 @@ import fs from "node:fs";
 
 import type { DataCache } from "../cache.js";
 import type { PostProcessorCleanupResult } from "../post-processors/index.js";
-import type { HydratedBlueprint } from "../types/index.js";
+import type { StoreMediaCleanupResult, StoreMediaQuery } from "../shopware/index.js";
+import type { BlueprintCategory, HydratedBlueprint } from "../types/index.js";
 
+import { buildCmsImageSpecs } from "../blueprint/hydrators/image.js";
 import { catalogProductIds } from "../blueprint/scale.js";
 import { createCacheFromEnv } from "../cache.js";
+import { cachedBannerMediaId } from "../post-processors/category-image-processor.js";
 import {
     cleanupProcessors,
     DEFAULT_PROCESSOR_OPTIONS,
     registry,
 } from "../post-processors/index.js";
-import { detectShopwareCapabilities } from "../shopware/index.js";
+import {
+    deleteStoreLeftovers,
+    deleteUnusedMedia,
+    detectShopwareCapabilities,
+    findStoreMediaIds,
+} from "../shopware/index.js";
 import {
     connectShopware,
     createProcessorDepsForConnection,
@@ -29,7 +37,8 @@ import {
 type Env = Record<string, string | undefined>;
 
 export interface CoreCleanupOptions {
-    deletePropertyGroups: boolean;
+    /** Property groups of the store, deleted when no product uses them any more */
+    propertyGroupIds: string[];
     deleteSalesChannel: boolean;
 }
 
@@ -55,6 +64,17 @@ export interface CleanupShopware {
     cleanupCore(salesChannelName: string, options: CoreCleanupOptions): Promise<CoreCleanupResult>;
     /** Delete these products if they exist, with or without a SalesChannel */
     deleteProductsByIds(productIds: string[]): Promise<number>;
+    /** Property groups the store's products use */
+    findStorePropertyGroupIds(salesChannelName: string): Promise<string[]>;
+    /** Page, banner and theme images of the store, with or without a SalesChannel */
+    findStoreMediaIds(
+        salesChannelName: string,
+        query: Omit<StoreMediaQuery, "rootCategoryId">
+    ): Promise<string[]>;
+    /** Delete the pages and theme of a store without a SalesChannel, except used ones */
+    deleteStoreLeftovers(salesChannelName: string): Promise<number>;
+    /** Delete these media, except files something still shows */
+    deleteUnusedMedia(mediaIds: string[]): Promise<StoreMediaCleanupResult>;
     deleteUnusedPropertyGroups(dryRun: boolean): Promise<number>;
     deleteUnusedPropertyOptions(dryRun: boolean): Promise<number>;
     deleteOrphanedProductMedia(dryRun: boolean): Promise<number>;
@@ -133,6 +153,14 @@ async function connectCleanupFromEnv(env: Env, cache: DataCache): Promise<Cleanu
                 deleteManufacturers: false,
             }),
         deleteProductsByIds: (productIds) => hydrator.deleteProductsByIds(productIds),
+        findStorePropertyGroupIds: (name) => hydrator.findStorePropertyGroupIds(name),
+        findStoreMediaIds: async (name, query) =>
+            findStoreMediaIds(apiHelpers, {
+                ...query,
+                rootCategoryId: await hydrator.findCleanupRootCategoryId(name),
+            }),
+        deleteStoreLeftovers: (name) => deleteStoreLeftovers(apiHelpers, name),
+        deleteUnusedMedia: (mediaIds) => deleteUnusedMedia(apiHelpers, mediaIds),
         deleteUnusedPropertyGroups: (dryRun) => hydrator.deleteUnusedPropertyGroups(dryRun),
         deleteUnusedPropertyOptions: (dryRun) => hydrator.deleteUnusedPropertyOptions(dryRun),
         deleteOrphanedProductMedia: (dryRun) => hydrator.deleteOrphanedProductMedia(dryRun),
@@ -168,6 +196,54 @@ function cleanableProcessorNames(): string[] {
         .map((processor) => processor.name);
 }
 
+/** What the core cleanup deletes besides the SalesChannel, collected before anything is deleted */
+interface StoreInventory {
+    /** Every product of the catalog, also the slices of a scaled one (built from the recipe) */
+    productIds: string[];
+    propertyGroupIds: string[];
+    /** False when the SalesChannel was already deleted before this cleanup */
+    storeExists: boolean;
+    mediaIds: string[];
+}
+
+/** File names of the store's page images (CMS processors) and theme images (theme processor) */
+export function storeImageFileNames(salesChannel: string): string[] {
+    return [
+        ...buildCmsImageSpecs(salesChannel, "").map((spec) => `cms-${salesChannel}-${spec.key}`),
+        ...["logo", "favicon", "share"].map((name) => `${salesChannel}-${name}`),
+    ];
+}
+
+/** Banner media of the cached categories, so banners of a deleted store are found too */
+function cachedBannerMediaIds(
+    cache: DataCache,
+    salesChannel: string,
+    categories: BlueprintCategory[]
+): string[] {
+    return categories.flatMap((category) => {
+        const mediaId = cachedBannerMediaId(cache.images, salesChannel, category.id);
+        const children = cachedBannerMediaIds(cache, salesChannel, category.children);
+        return mediaId ? [mediaId, ...children] : children;
+    });
+}
+
+async function collectStoreInventory(
+    shopware: CleanupShopware,
+    { salesChannel, deleteProps }: SalesChannelCleanupOptions,
+    cache: DataCache
+): Promise<StoreInventory> {
+    const hydrated = cache.loadHydratedBlueprint(salesChannel);
+    return {
+        productIds: hydrated ? catalogProductIds(hydrated) : [],
+        propertyGroupIds: deleteProps ? await shopware.findStorePropertyGroupIds(salesChannel) : [],
+        storeExists: (await shopware.findSalesChannelId(salesChannel)) !== null,
+        mediaIds: await shopware.findStoreMediaIds(salesChannel, {
+            fileNames: storeImageFileNames(salesChannel),
+            mediaIds: cachedBannerMediaIds(cache, salesChannel, hydrated?.categories ?? []),
+        }),
+    };
+}
+
 /** Delete the data of one SalesChannel (processor entities and/or products and categories) */
 export async function cleanupSalesChannelData(
     options: SalesChannelCleanupOptions,
@@ -196,15 +272,22 @@ export async function cleanupSalesChannelData(
         "",
     ];
 
+    // First of all: the processor cleanup unlinks banners and deletes products
+    let inventory: StoreInventory | null = null;
+    if (runCore && !dryRun) {
+        try {
+            inventory = await collectStoreInventory(shopware, options, deps.cache);
+        } catch (error) {
+            return [...lines, `Error: Nothing deleted, store check failed: ${errorMessage(error)}`];
+        }
+    }
+
     if (processors.length > 0) {
         lines.push(...(await cleanupProcessorEntities(shopware, salesChannel, processors, dryRun)));
     }
     if (!runCore) return lines;
 
-    // Every product of the catalog, also the slices of a scaled one (built from the recipe)
-    const hydrated = deps.cache.loadHydratedBlueprint(salesChannel);
-    const blueprintProductIds = hydrated ? catalogProductIds(hydrated) : undefined;
-    lines.push(...(await cleanupCoreData(shopware, options, blueprintProductIds ?? [])));
+    lines.push(...(await cleanupCoreData(shopware, options, inventory)));
     if (processors.length === 0) lines.push(...processorHint(salesChannel));
     lines.push(...cacheHint(deps.cache, salesChannel));
     return lines;
@@ -260,7 +343,8 @@ function coreDryRunLines(options: SalesChannelCleanupOptions): string[] {
         `  - Products in SalesChannel "${options.salesChannel}"`,
         "  - Products of its cached blueprint (also without the SalesChannel)",
         "  - Categories under its root category",
-        ...when(options.deleteProps, "  - All property groups"),
+        "  - Its page, banner and theme images that nothing else shows",
+        ...when(options.deleteProps, "  - Property groups that only its products use"),
         ...when(options.deleteSalesChannel, "  - The SalesChannel and its root category"),
         "",
     ];
@@ -288,29 +372,57 @@ function coreResultLines(result: CoreCleanupResult, options: SalesChannelCleanup
 async function cleanupCoreData(
     shopware: CleanupShopware,
     options: SalesChannelCleanupOptions,
-    blueprintProductIds: string[]
+    inventory: StoreInventory | null
 ): Promise<string[]> {
     const header = [
         "=== Core Cleanup ===",
         `Delete SalesChannel: ${yesNo(options.deleteSalesChannel)}`,
         `Delete property groups: ${yesNo(options.deleteProps)}`,
     ];
-    if (options.dryRun) return [...header, ...coreDryRunLines(options)];
+    if (!inventory) return [...header, ...coreDryRunLines(options)];
 
     try {
         // Before the core cleanup: leftovers can block deleting property groups
-        const leftovers = await shopware.deleteProductsByIds(blueprintProductIds);
+        const leftovers = await shopware.deleteProductsByIds(inventory.productIds);
         const result = await shopware.cleanupCore(options.salesChannel, {
-            deletePropertyGroups: options.deleteProps,
+            propertyGroupIds: inventory.propertyGroupIds,
             deleteSalesChannel: options.deleteSalesChannel,
         });
         return [
             ...header,
             ...when(leftovers > 0, `Products deleted by blueprint ID: ${leftovers}`),
             ...coreResultLines(result, options),
+            ...(await cleanupStoreLeftovers(shopware, options.salesChannel, inventory)),
+            ...(await cleanupStoreMedia(shopware, inventory.mediaIds)),
         ];
     } catch (error) {
         return [...header, `Error: Core cleanup failed: ${errorMessage(error)}`];
+    }
+}
+
+/** The processor cleanup needs the SalesChannel: without one, delete pages and theme by name */
+async function cleanupStoreLeftovers(
+    shopware: CleanupShopware,
+    salesChannel: string,
+    { storeExists }: StoreInventory
+): Promise<string[]> {
+    if (storeExists) return [];
+    const deleted = await shopware.deleteStoreLeftovers(salesChannel);
+    return when(deleted > 0, `Leftover pages and themes deleted: ${deleted}`);
+}
+
+/** Last step: the images of deleted pages, categories and themes have no usage left */
+async function cleanupStoreMedia(shopware: CleanupShopware, mediaIds: string[]): Promise<string[]> {
+    if (mediaIds.length === 0) return [];
+    try {
+        const { deleted, kept } = await shopware.deleteUnusedMedia(mediaIds);
+        return [
+            `Page, banner and theme images deleted: ${deleted}`,
+            ...when(kept > 0, `Images kept, still shown somewhere: ${kept}`),
+            "",
+        ];
+    } catch (error) {
+        return [`Error: Image cleanup failed: ${errorMessage(error)}`, ""];
     }
 }
 

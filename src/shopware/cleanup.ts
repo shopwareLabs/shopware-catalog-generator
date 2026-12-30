@@ -53,8 +53,16 @@ const PROPERTY_GROUP_DELETE_BATCH = 50;
 const PROPERTY_OPTION_DELETE_BATCH = 100;
 /** Products read at once to find used options before the rest is checked option by option */
 const USED_OPTION_SAMPLE_SIZE = 500;
-/** Parallel "does any product use this option" searches */
-const USED_OPTION_CONCURRENCY = 4;
+/** Parallel "does any product use this option or group" searches */
+const USAGE_CHECK_CONCURRENCY = 4;
+/** Product fields that use a property option: property, variant option */
+const PROPERTY_OPTION_USAGE_FIELDS = ["properties.id", "options.id"];
+/** Product fields that use a property group: property, variant option, variants of a parent */
+const PROPERTY_GROUP_USAGE_FIELDS = [
+    "properties.groupId",
+    "options.groupId",
+    "configuratorSettings.option.groupId",
+];
 
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -256,65 +264,6 @@ export class ShopwareCleanup extends ShopwareClient {
         }
 
         return deletedCount;
-    }
-
-    /**
-     * Delete ALL property groups (use with caution!)
-     * @returns Number of deleted property groups
-     */
-    async deleteAllPropertyGroups(): Promise<number> {
-        if (!this.isAuthenticated()) {
-            return 0;
-        }
-
-        const { data: groupData } = await this.getClient().invoke(
-            "searchPropertyGroup post /search/property-group",
-            { body: { limit: 500 } }
-        );
-        const groupResult = groupData as SearchResult<Schemas["PropertyGroup"]>;
-        const groups = groupResult.data ?? [];
-
-        if (groups.length === 0) {
-            logger.info("No property groups found.");
-            return 0;
-        }
-
-        logger.info(`Deleting ${groups.length} property groups...`);
-
-        const deletePayload = groups.map((g) => ({ id: g.id }));
-        await this.sync([
-            {
-                entity: "property_group",
-                action: "delete",
-                payload: deletePayload,
-            },
-        ]);
-
-        logger.info(`Deleted ${groups.length} property groups.`);
-        return groups.length;
-    }
-
-    /**
-     * Full cleanup: delete products, category, and optionally property groups
-     */
-    async cleanupCategory(
-        categoryName: string,
-        options: { deletePropertyGroups?: boolean } = {}
-    ): Promise<{ products: number; category: boolean; propertyGroups: number }> {
-        const result = { products: 0, category: false, propertyGroups: 0 };
-
-        // Delete products first (they reference the category)
-        result.products = await this.deleteProductsByCategory(categoryName);
-
-        // Delete the category
-        result.category = await this.deleteCategory(categoryName);
-
-        // Optionally delete property groups (they might be shared across categories)
-        if (options.deletePropertyGroups) {
-            result.propertyGroups = await this.deleteAllPropertyGroups();
-        }
-
-        return result;
     }
 
     /**
@@ -704,9 +653,12 @@ export class ShopwareCleanup extends ShopwareClient {
 
         const unseen = [...new Set(optionIds)].filter((id) => !usedOptionIds.has(id));
         logger.info(`  Checking ${unseen.length} property options one by one...`);
-        const limiter = new ConcurrencyLimiter(USED_OPTION_CONCURRENCY);
+        const limiter = new ConcurrencyLimiter(USAGE_CHECK_CONCURRENCY);
         const checks = await limiter.all(
-            unseen.map((id) => async () => ({ id, used: await this.isPropertyOptionUsed(id) }))
+            unseen.map((id) => async () => ({
+                id,
+                used: await this.isUsedByProduct(PROPERTY_OPTION_USAGE_FIELDS, id),
+            }))
         );
         for (const { id } of checks.filter((check) => check.used)) {
             usedOptionIds.add(id);
@@ -714,16 +666,68 @@ export class ShopwareCleanup extends ShopwareClient {
         return usedOptionIds;
     }
 
-    private async isPropertyOptionUsed(optionId: string): Promise<boolean> {
-        for (const field of ["properties.id", "options.id"]) {
+    /** Whether a product has the value in one of the fields. One search per field: OR is slow. */
+    private async isUsedByProduct(
+        fields: string[],
+        value: string,
+        productFilter: Record<string, unknown>[] = []
+    ): Promise<boolean> {
+        for (const field of fields) {
             const products = await this.searchProducts<{ id: string }>({
                 limit: 1,
-                filter: [{ type: "equals", field, value: optionId }],
+                filter: [{ type: "equals", field, value }, ...productFilter],
                 includes: { product: ["id"] },
             });
             if (products.length > 0) return true;
         }
         return false;
+    }
+
+    /**
+     * Property groups the products of a SalesChannel use, as property or for their variants.
+     * Call it before the products are deleted. Variant children have no visibility of their own,
+     * their options are the configurator settings of the parent.
+     */
+    async findStorePropertyGroupIds(salesChannelName: string): Promise<string[]> {
+        const salesChannel = await this.getSalesChannelByName(salesChannelName);
+        if (!salesChannel) return [];
+
+        const groups = await this.fetchAllPropertyGroupsWithOptions();
+        return this.filterPropertyGroupsByUsage(
+            groups.map((group) => group.id),
+            true,
+            [{ type: "equals", field: "visibilities.salesChannelId", value: salesChannel.id }]
+        );
+    }
+
+    /** Delete the given property groups, except those a product still uses */
+    async deletePropertyGroupsWithoutProducts(groupIds: string[]): Promise<number> {
+        if (!this.isAuthenticated()) {
+            return 0;
+        }
+
+        const unused = await this.filterPropertyGroupsByUsage(groupIds, false);
+        await this.deleteInBatches("property_group", unused, PROPERTY_GROUP_DELETE_BATCH);
+        logger.info(
+            `Deleted ${unused.length} property groups, kept ${groupIds.length - unused.length} other products use.`
+        );
+        return unused.length;
+    }
+
+    /** The groups that products matching `productFilter` use (`used`) or do not use */
+    private async filterPropertyGroupsByUsage(
+        groupIds: string[],
+        used: boolean,
+        productFilter: Record<string, unknown>[] = []
+    ): Promise<string[]> {
+        const limiter = new ConcurrencyLimiter(USAGE_CHECK_CONCURRENCY);
+        const checks = await limiter.all(
+            groupIds.map((id) => async () => ({
+                id,
+                used: await this.isUsedByProduct(PROPERTY_GROUP_USAGE_FIELDS, id, productFilter),
+            }))
+        );
+        return checks.filter((check) => check.used === used).map((check) => check.id);
     }
 
     /** One product search. Throws without a result list: "no answer" must not read as "unused". */
@@ -904,7 +908,8 @@ export class ShopwareCleanup extends ShopwareClient {
     async cleanupSalesChannel(
         salesChannelName: string,
         options: {
-            deletePropertyGroups?: boolean;
+            /** Groups of the store ({@link findStorePropertyGroupIds}), deleted when now unused */
+            propertyGroupIds?: string[];
             deleteManufacturers?: boolean;
             deleteSalesChannel?: boolean;
         } = {}
@@ -954,9 +959,11 @@ export class ShopwareCleanup extends ShopwareClient {
             });
         }
 
-        if (options.deletePropertyGroups) {
+        const propertyGroupIds = options.propertyGroupIds ?? [];
+        if (propertyGroupIds.length > 0) {
             await runCleanupStep(result.errors, "property groups", async () => {
-                result.propertyGroups = await this.deleteAllPropertyGroups();
+                result.propertyGroups =
+                    await this.deletePropertyGroupsWithoutProducts(propertyGroupIds);
             });
         }
 

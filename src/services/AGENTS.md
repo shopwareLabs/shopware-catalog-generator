@@ -246,7 +246,9 @@ Shared recording services live in `tests/helpers/recording-services.ts`.
 (`createCacheFromEnv()` by default). Restore never overwrites a non-empty target.
 `cleanup-service.ts` takes `CleanupDeps { connect, cache }`, so tests use a fake Shopware.
 A dry run never deletes core data, and `full` runs every processor cleanup plus the core cleanup
-but only deletes the SalesChannel with `deleteSalesChannel`.
+but only deletes the SalesChannel with `deleteSalesChannel`. The core cleanup first looks up the
+store's property groups and images (`collectStoreInventory`), before processors unlink or delete
+anything, and deletes the unused images last. When the lookup fails, nothing is deleted.
 
 **Adding a command or a parameter:** change the spec in `commands.ts`, map a new CLI flag in
 `commandParamsFromArgs` if its name differs, and add a case to the parity test.

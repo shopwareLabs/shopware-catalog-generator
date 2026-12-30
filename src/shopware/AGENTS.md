@@ -166,11 +166,24 @@ Delete entities (SalesChannel-centric):
 
 ```typescript
 const cleanup = new ShopwareCleanup();
-await cleanup.cleanupSalesChannel("furniture", {
-    deletePropertyGroups: true,
-    deleteSalesChannel: true,
-});
+// Before anything is deleted: the groups are found through the store's products
+const propertyGroupIds = await cleanup.findStorePropertyGroupIds("furniture");
+await cleanup.cleanupSalesChannel("furniture", { propertyGroupIds, deleteSalesChannel: true });
 ```
+
+Property groups are shared by all stores of a shop. `cleanupSalesChannel` only deletes the given
+groups that no product uses any more after the store's products are gone.
+
+**Page, banner and theme images (`store-media.ts`):** `findStoreMediaIds()` collects the store's
+files by file name (`cms-<store>-<key>`, `<store>-logo|favicon|share`), by banner media ID from the
+cache, and from its categories. `deleteUnusedMedia()` deletes those without any usage: 16 media
+associations plus the JSON fields that hold media IDs without a foreign key (`cms_slot.config`,
+`slotConfig` of categories, landing pages and products, theme settings). A new place that stores
+media IDs must be added there. A usage search without a result list throws, nothing is deleted.
+
+**Already deleted stores (`store-leftovers.ts`):** the processor cleanups need the SalesChannel.
+When it is gone, `deleteStoreLeftovers()` deletes landing pages and layouts named `... [<store>]`
+and the theme `<Store> Theme`, each only when nothing uses it.
 
 Note: Manufacturer cleanup is now handled by ManufacturerProcessor.
 

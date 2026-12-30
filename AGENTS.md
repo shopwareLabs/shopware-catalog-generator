@@ -48,6 +48,8 @@ src/
 │   ├── version.ts            # Shopware version + feature flag detection, supports(feature)
 │   ├── languages.ts          # SalesChannel languages, locale → translation file matching
 │   ├── translation-payload.ts # Sync payloads that write translations per language
+│   ├── store-leftovers.ts    # Pages and theme of a store whose SalesChannel is gone
+│   ├── store-media.ts        # Page, banner and theme images of a store: find, delete unused
 │   └── cleanup.ts            # Delete operations (SalesChannel-centric)
 │
 ├── providers/                # AI provider implementations
@@ -1550,7 +1552,7 @@ bun run image fix --name=music --type=theme --target=logo    # Regenerate logo o
 
 ```bash
 bun run cleanup -- --salesChannel="music"                  # Delete products + categories
-bun run cleanup -- --salesChannel="music" --props          # Also delete property groups
+bun run cleanup -- --salesChannel="music" --props          # Also delete property groups only it uses
 bun run cleanup -- --salesChannel="music" --manufacturers  # Only the store's manufacturers (no core cleanup)
 bun run cleanup -- --salesChannel="music" --delete         # Also delete SalesChannel
 bun run cleanup -- --salesChannel="music" --processors=customers # Cleanup specific processor entities
@@ -1560,6 +1562,14 @@ bun run cleanup:media                                      # Delete orphaned pro
 **Leftover products:** product IDs are deterministic, so the core cleanup also deletes the
 products of the cached hydrated blueprint by ID (variant children cascade), even when the
 SalesChannel no longer exists. Otherwise a new upload would reuse them with their old variants.
+
+**Property groups:** `--props` only deletes groups the store's products use and no other product
+does. Groups like `Color` stay as long as another store needs them.
+
+**Images:** the core cleanup deletes the store's page, banner and theme images that nothing shows
+any more, also for a SalesChannel that is already gone (`src/shopware/store-media.ts`). In that
+case it first deletes the store's pages and theme by name (`src/shopware/store-leftovers.ts`),
+because the processor cleanups need the SalesChannel.
 
 **Shared entities:** the gift card, the media showcase and the demo promotions belong to several
 stores. A cleanup only removes them from its own SalesChannel. Their images and reviews stay, and
