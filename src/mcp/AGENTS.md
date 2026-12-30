@@ -14,7 +14,7 @@ mcp/
 └── tools/                # Tool definitions by category
     ├── index.ts          # Re-exports all registration functions
     ├── command-tool.ts   # registerCommandTool / executeCommandTool for specs from services/commands.ts
-    ├── blueprint.ts      # blueprint_create, blueprint_hydrate, blueprint_estimate, blueprint_fix, blueprint_inspire
+    ├── blueprint.ts      # blueprint_create, blueprint_hydrate, blueprint_estimate, blueprint_fix, blueprint_inspire, blueprint_scale
     ├── generate.ts       # generate, process
     ├── image-fix.ts      # image_fix
     ├── template.ts       # template_metadata
@@ -34,6 +34,7 @@ mcp/
 | `blueprint_estimate`     | `bun run blueprint estimate ...`         |
 | `blueprint_translate`    | `bun run blueprint translate ...`        |
 | `blueprint_fix`          | `bun run blueprint fix ...`              |
+| `blueprint_scale`        | `bun run blueprint scale ...`            |
 | `image_fix`              | `bun run image fix ...`                  |
 | `template_metadata`      | `bun run template metadata ...`          |
 | `cleanup`                | `bun run cleanup -- ...`                 |
@@ -53,7 +54,8 @@ mcp/
 The `generate` tool uses `generateRequestParams` from `src/services/generate-request.ts`, see
 [Surface parity](../services/AGENTS.md#surface-parity-cli-mcp-server). The ranges come from `VARIANT_SETTING_LIMITS`,
 so they match the CLI flags (`--variant-colors`, `--variant-options`, `--max-variants`,
-`--variant-share`). `blueprint_hydrate` / `blueprint_estimate` also accept `only: "variants"`, `only: "variant-images"`, `only: "prices"`, `only: "packaging"`, `only: "names"` and `only: "manufacturers"`
+`--variant-share`). `generate` and `process` take `fromSlice` (1-based) to resume a scaled
+catalog at a slice, like `--from-slice`. `blueprint_hydrate` / `blueprint_estimate` also accept `only: "variants"`, `only: "variant-images"`, `only: "prices"`, `only: "packaging"`, `only: "names"` and `only: "manufacturers"`
 (both use `HYDRATE_ONLY_MODES` from the blueprint service).
 
 ## Architecture: Shared Services Layer

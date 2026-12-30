@@ -334,4 +334,6 @@ export interface ProductSyncResult {
     synced: number;
     /** Products in batches that Shopware rejected */
     failed: number;
+    /** IDs of the rejected products (processors skip them) */
+    rejectedIds: string[];
 }

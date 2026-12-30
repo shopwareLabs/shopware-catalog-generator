@@ -12,6 +12,7 @@ import type { DataCache } from "../cache.js";
 import type { PostProcessorCleanupResult } from "../post-processors/index.js";
 import type { HydratedBlueprint } from "../types/index.js";
 
+import { catalogProductIds } from "../blueprint/scale.js";
 import { createCacheFromEnv } from "../cache.js";
 import {
     cleanupProcessors,
@@ -200,9 +201,9 @@ export async function cleanupSalesChannelData(
     }
     if (!runCore) return lines;
 
-    const blueprintProductIds = deps.cache
-        .loadHydratedBlueprint(salesChannel)
-        ?.products.map((p) => p.id);
+    // Every product of the catalog, also the slices of a scaled one (built from the recipe)
+    const hydrated = deps.cache.loadHydratedBlueprint(salesChannel);
+    const blueprintProductIds = hydrated ? catalogProductIds(hydrated) : undefined;
     lines.push(...(await cleanupCoreData(shopware, options, blueprintProductIds ?? [])));
     if (processors.length === 0) lines.push(...processorHint(salesChannel));
     lines.push(...cacheHint(deps.cache, salesChannel));

@@ -9,6 +9,7 @@ import type {
     CoreCleanupOptions,
 } from "../../../src/services/cleanup-service.js";
 
+import { catalogProductIds, scaleCatalog } from "../../../src/blueprint/scale.js";
 import { DataCache } from "../../../src/cache.js";
 import { registry } from "../../../src/post-processors/index.js";
 import {
@@ -114,6 +115,20 @@ describe("cleanup-service", () => {
         expect(shopware.calls).toEqual(["products-by-id:p-1,p-2", "core:false:false"]);
         expect(lines).toContain("Products deleted by blueprint ID: 2");
         expect(errors(lines)).toEqual([]);
+    });
+
+    test("deletes every product of a scaled catalog, not only the saved copy 0", async () => {
+        const seed = createTestBlueprint({
+            salesChannel: { name: "electronics", description: "Electronics" },
+            products: [createTestProduct({ id: "s-1" }), createTestProduct({ id: "s-2" })],
+        });
+        const { blueprint } = scaleCatalog(seed, { name: "garden", products: 5 });
+        cache.saveHydratedBlueprint("garden", blueprint);
+
+        await cleanupSalesChannelData(BASE, deps);
+
+        expect(shopware.calls[0]).toBe(`products-by-id:${catalogProductIds(blueprint).join(",")}`);
+        expect(catalogProductIds(blueprint)).toHaveLength(5);
     });
 
     test("dry run never runs the core cleanup", async () => {

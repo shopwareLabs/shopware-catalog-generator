@@ -170,6 +170,59 @@ describe("ShopwareCleanup", () => {
             expect(deleteOp.payload).toHaveLength(3);
         });
 
+        test("deletes in syncs of 250 products (one large delete timed out)", async () => {
+            const { cleanup, mockClient } = createTestableCleanup();
+            const data = Array.from({ length: 300 }, (_, i) => ({ id: `prod-${i}` }));
+            mockClient.mockSearchResponse("product", { data, total: 300 });
+
+            const count = await cleanup.deleteProductsInSalesChannel("sc-123");
+
+            expect(count).toBe(300);
+            const sizes = mockClient.getCallsByOperation("sync post").map((call) => {
+                const body = (call.params as { body?: Array<{ payload: unknown[] }> })?.body;
+                return body?.[0]?.payload.length;
+            });
+            expect(sizes).toEqual([250, 50]);
+        });
+
+        test("reads every page past 100 (a page cap stopped at 50,000 products)", async () => {
+            const { cleanup, mockClient } = createTestableCleanup();
+            const pages = 101;
+            const invoke = mockClient.invoke.getMockImplementation();
+            let searches = 0;
+            mockClient.invoke.mockImplementation(async (operation, params) => {
+                if (!operation.includes("searchProduct")) return invoke?.(operation, params);
+                searches++;
+                const page = (params as { body: { page: number } }).body.page;
+                const size = page < pages ? 500 : 7;
+                const data = Array.from({ length: size }, (_, i) => ({ id: `p-${page}-${i}` }));
+                return { data: { data } };
+            });
+
+            const count = await cleanup.deleteProductsInSalesChannel("sc-123");
+
+            expect(count).toBe(100 * 500 + 7);
+            expect(searches).toBe(pages);
+        });
+
+        test("retries a delete batch that hits a deadlock", async () => {
+            const { cleanup, mockClient } = createTestableCleanup();
+            mockClient.mockSearchResponse("product", { data: [{ id: "prod-1" }], total: 1 });
+            const invoke = mockClient.invoke.getMockImplementation();
+            let failures = 1;
+            mockClient.invoke.mockImplementation(async (operation, params) => {
+                if (operation.includes("sync post") && failures-- > 0) {
+                    throw new Error("SQLSTATE[40001]: Serialization failure: 1213 Deadlock found");
+                }
+                return invoke?.(operation, params);
+            });
+
+            const count = await cleanup.deleteProductsInSalesChannel("sc-123");
+
+            expect(count).toBe(1);
+            expect(mockClient.getCallsByOperation("sync post")).toHaveLength(1);
+        });
+
         test("returns 0 when no products found", async () => {
             const { cleanup, mockClient } = createTestableCleanup();
 

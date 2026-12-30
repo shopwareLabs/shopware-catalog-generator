@@ -63,6 +63,37 @@ describe("shopware api pagination helpers", () => {
         expect(result.map((r) => r.id)).toEqual(["a", "b", "c"]);
     });
 
+    test("searchAllByFilter pages without a total count until a short page", async () => {
+        const mockApi = createMockApiHelpers();
+        mockApi.mockSearchResponse(
+            "product",
+            Array.from({ length: 500 }, (_, i) => ({ id: `seed-${i}` }))
+        );
+        const bodies: Record<string, unknown>[] = [];
+        const pages: Record<number, { id: string }[]> = {
+            1: [{ id: "a" }, { id: "b" }],
+            2: [{ id: "c" }, { id: "d" }],
+            3: [{ id: "e" }],
+        };
+        const originalPost = mockApi.post.bind(mockApi);
+        mockApi.post = (async (_endpoint: string, body?: unknown) => {
+            const request = (body ?? {}) as Record<string, unknown>;
+            bodies.push(request);
+            const data = pages[Number(request.page)] ?? [];
+            // Without total-count-mode, Shopware returns the page length as total
+            return { data, total: data.length };
+        }) as typeof originalPost;
+        const context = createContext(mockApi);
+
+        const result = await searchAllByFilter<{ id: string }>(context, "product", [], {
+            pageSize: 2,
+        });
+
+        expect(result.map((r) => r.id)).toEqual(["a", "b", "c", "d", "e"]);
+        expect(bodies).toHaveLength(3);
+        expect(bodies.every((b) => !("total-count-mode" in b))).toBe(true);
+    });
+
     test("searchAllByEqualsAny chunks values and combines results", async () => {
         const mockApi = createMockApiHelpers();
         mockApi.mockSearchResponse("product-review", [{ id: "x" }]);

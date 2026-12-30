@@ -28,8 +28,8 @@ import {
     loadAllTranslations,
     planReviewLanguages,
 } from "../shopware/languages.js";
-import { apiPost, deterministicUUID, logger } from "../utils/index.js";
-import { errorMessage } from "./processor-utils.js";
+import { deterministicUUID, logger } from "../utils/index.js";
+import { errorMessage, productMetadata, syncInChunks } from "./processor-utils.js";
 
 interface ReviewPayload {
     id: string;
@@ -98,6 +98,12 @@ export function hasForeignReviews(existingIds: string[], payload: Array<{ id: st
     return existingIds.some((id) => !ours.has(id));
 }
 
+/** Review rows of one product */
+interface ReviewPlan {
+    productId: string;
+    payload: ReviewPayload[];
+}
+
 /** Result of handling one product */
 type ReviewOutcome =
     | { kind: "skipped"; legacy: boolean }
@@ -153,6 +159,7 @@ class ReviewProcessorImpl implements PostProcessor {
     readonly name = "reviews";
     readonly description = "Generate product reviews";
     readonly dependsOn: string[] = []; // No dependencies
+    readonly perProduct = true;
 
     async process(context: PostProcessorContext): Promise<PostProcessorResult> {
         const languages = context.options.dryRun ? [] : await resolveReviewLanguages(context);
@@ -165,9 +172,8 @@ class ReviewProcessorImpl implements PostProcessor {
             legacyProducts: 0,
             errors: [],
         };
-        for (const product of context.blueprint.products) {
-            addReviewOutcome(tally, await this.processProduct(context, product, languages));
-        }
+        const plans = this.planReviews(context, languages, tally);
+        if (!context.options.dryRun) await this.writeReviews(context, plans, tally);
 
         logReviewSummary(context.salesChannelName, tally);
 
@@ -180,79 +186,72 @@ class ReviewProcessorImpl implements PostProcessor {
         };
     }
 
-    /** Reviews of one product: skip, dry-run, or write them */
-    private async processProduct(
+    /** Review rows per product with reviews; products without reviews count as skipped */
+    private planReviews(
         context: PostProcessorContext,
-        product: BlueprintProduct,
-        languages: LanguageContent[]
-    ): Promise<ReviewOutcome> {
-        try {
-            const metadata = context.cache.loadProductMetadata(
-                context.salesChannelName,
-                product.id
-            );
-            const reviewCount = metadata?.reviewCount || 0;
-            if (reviewCount === 0) return { kind: "skipped", legacy: false };
-
-            if (context.options.dryRun) {
-                logger.info(
-                    `    [DRY RUN] Would generate ${reviewCount} reviews for ${product.name}`,
-                    { cli: true }
+        languages: LanguageContent[],
+        tally: ReviewTally
+    ): ReviewPlan[] {
+        return context.blueprint.products.flatMap((product) => {
+            try {
+                const reviewCount = productMetadata(context, product).reviewCount || 0;
+                if (reviewCount === 0) {
+                    addReviewOutcome(tally, { kind: "skipped", legacy: false });
+                    return [];
+                }
+                if (context.options.dryRun) {
+                    logger.info(
+                        `    [DRY RUN] Would generate ${reviewCount} reviews for ${product.name}`,
+                        { cli: true }
+                    );
+                    addReviewOutcome(tally, { kind: "written", reviews: reviewCount });
+                    return [];
+                }
+                const payload = buildReviewPayload(
+                    product,
+                    reviewCount,
+                    context.salesChannelId,
+                    languages
                 );
-                return { kind: "written", reviews: reviewCount };
+                return [{ productId: product.id, payload }];
+            } catch (error) {
+                const message = `Failed to process reviews for ${product.name}: ${errorMessage(error)}`;
+                addReviewOutcome(tally, { kind: "failed", error: message });
+                return [];
             }
-
-            return await this.writeProductReviews(context, product, reviewCount, languages);
-        } catch (error) {
-            return {
-                kind: "failed",
-                error: `Failed to process reviews for ${product.name}: ${errorMessage(error)}`,
-            };
-        }
+        });
     }
 
-    /** Upsert the reviews of one product unless it keeps reviews from an older run */
-    private async writeProductReviews(
+    /**
+     * One bulk lookup of existing reviews, then chunked upserts. Products that keep reviews
+     * from an older run (random IDs) are skipped.
+     */
+    private async writeReviews(
         context: PostProcessorContext,
-        product: BlueprintProduct,
-        reviewCount: number,
-        languages: LanguageContent[]
-    ): Promise<ReviewOutcome> {
-        const payload = buildReviewPayload(product, reviewCount, context.salesChannelId, languages);
-        const existingIds = await this.existingReviewIds(context, product.id);
-        if (hasForeignReviews(existingIds, payload)) return { kind: "skipped", legacy: true };
+        plans: ReviewPlan[],
+        tally: ReviewTally
+    ): Promise<void> {
+        const existing = await this.existingReviewIds(
+            context,
+            plans.map((plan) => plan.productId)
+        );
+        const toWrite = plans.filter((plan) => {
+            if (!hasForeignReviews(existing.get(plan.productId) ?? [], plan.payload)) return true;
+            addReviewOutcome(tally, { kind: "skipped", legacy: true });
+            return false;
+        });
 
-        const error = await this.createReviews(context, payload);
-        if (!error) return { kind: "written", reviews: payload.length };
-        return {
-            kind: "written",
-            reviews: payload.length,
-            error: `Failed to create reviews for ${product.name}: ${error}`,
-        };
-    }
-
-    /** Upsert review rows, returns an error message on failure */
-    private async createReviews(
-        context: PostProcessorContext,
-        payload: ReviewPayload[]
-    ): Promise<string | null> {
-        const operations = {
-            createReviews: { entity: "product_review", action: "upsert" as const, payload },
-        };
-        try {
-            if (context.api) {
-                await context.api.syncEntities(operations);
-                return null;
-            }
-            const response = await apiPost(context, "_action/sync", operations);
-            if (response.ok) return null;
-            logger.apiError("_action/sync (reviews)", response.status, {
-                reviewCount: payload.length,
-            });
-            return `API returned ${response.status}`;
-        } catch (error) {
-            return errorMessage(error);
-        }
+        const rows = toWrite.flatMap((plan) => plan.payload);
+        const result = await syncInChunks(
+            context,
+            "createReviews",
+            "product_review",
+            "upsert",
+            rows
+        );
+        tally.processed += toWrite.length;
+        tally.totalReviews += result.written;
+        tally.errors.push(...result.errors);
     }
 
     /**
@@ -313,24 +312,32 @@ class ReviewProcessorImpl implements PostProcessor {
         return { name: this.name, deleted, errors, durationMs: 0 };
     }
 
-    /** IDs of the reviews this product already has in Shopware */
+    /** Existing review IDs per product, in one paged lookup for all products */
     private async existingReviewIds(
         context: PostProcessorContext,
-        productId: string
-    ): Promise<string[]> {
+        productIds: string[]
+    ): Promise<Map<string, string[]>> {
+        const byProduct = new Map<string, string[]>();
+        if (productIds.length === 0) return byProduct;
         try {
-            const response = await apiPost(context, "search/product-review", {
-                filter: [{ type: "equals", field: "productId", value: productId }],
-                limit: 500,
-                includes: { product_review: ["id"] },
-            });
-            if (!response.ok) return [];
-            const data = (await response.json()) as { data?: Array<{ id?: string }> };
-            return (data.data ?? []).map((r) => r.id).filter((id): id is string => Boolean(id));
-        } catch {
-            // On error, assume no reviews (upsert by stable ID cannot duplicate ours)
-            return [];
+            const reviews = await searchAllByEqualsAny<{ id: string; productId: string }>(
+                context,
+                "product-review",
+                "productId",
+                productIds,
+                { includes: { product_review: ["id", "productId"] } }
+            );
+            for (const review of reviews) {
+                byProduct.set(review.productId, [
+                    ...(byProduct.get(review.productId) ?? []),
+                    review.id,
+                ]);
+            }
+        } catch (error) {
+            // Upsert by stable ID cannot duplicate ours; only legacy detection is lost
+            logger.warn("Could not read existing reviews", { data: error });
         }
+        return byProduct;
     }
 }
 

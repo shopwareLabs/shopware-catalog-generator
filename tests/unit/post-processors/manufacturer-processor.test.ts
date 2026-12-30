@@ -375,7 +375,9 @@ describe("ManufacturerProcessor sync errors", () => {
         ]);
         const result = await ManufacturerProcessor.process(context);
 
-        expect(result.errors).toEqual(["Failed to assign manufacturers: boom"]);
+        expect(result.errors).toEqual([
+            "Failed to assign manufacturers: updateProductManufacturers failed (rows 1-2 of 2): 500 - boom",
+        ]);
         expect(result.processed).toBe(0);
         expect(result.skipped).toBe(2);
     });
@@ -610,7 +612,9 @@ describe("ManufacturerProcessor (characterization)", () => {
             name: "manufacturers",
             processed: 0,
             skipped: 1,
-            errors: ["Failed to assign manufacturers: nope"],
+            errors: [
+                "Failed to assign manufacturers: updateProductManufacturers failed (rows 1-1 of 1): 500 - nope",
+            ],
             durationMs: 0,
         });
     });
@@ -630,7 +634,9 @@ describe("ManufacturerProcessor (characterization)", () => {
 
         expect(result.processed).toBe(1);
         expect(result.skipped).toBe(0);
-        expect(result.errors).toEqual(["Failed to assign manufacturers: nope"]);
+        expect(result.errors).toEqual([
+            "Failed to assign manufacturers: updateProductManufacturers failed (rows 1-1 of 1): 500 - nope",
+        ]);
         expect(syncCalls).toBe(2);
     });
 

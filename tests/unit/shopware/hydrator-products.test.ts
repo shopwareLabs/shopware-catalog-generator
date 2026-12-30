@@ -3,13 +3,13 @@
  * regulation price, packaging units, custom fields and the custom field set.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
 import type { PricePayload, ProductSyncPayload } from "../../../src/types/index.js";
 
 import { PRODUCT_CUSTOM_FIELD_SET } from "../../../src/fixtures/index.js";
-import { ShopwareHydrator } from "../../../src/shopware/hydrator.js";
-import { logger } from "../../../src/utils/index.js";
+import { logUploadProgress, ShopwareHydrator } from "../../../src/shopware/hydrator.js";
+import { logger, productNumberFor } from "../../../src/utils/index.js";
 import { createMockAdminClientWithInvoke } from "../../mocks/index.js";
 
 type SyncOp = { entity: string; action: string; payload: Array<Record<string, unknown>> };
@@ -17,6 +17,8 @@ type SyncOp = { entity: string; action: string; payload: Array<Record<string, un
 interface MockShop {
     hydrator: ShopwareHydrator;
     syncOps: SyncOp[];
+    /** `indexing-behavior` header per synced entity ("-" when none was sent) */
+    syncIndexing: string[];
     searches: string[];
 }
 
@@ -29,10 +31,16 @@ interface ExistingShopData {
 
 function createMockShop(existing: ExistingShopData = {}): MockShop {
     const syncOps: SyncOp[] = [];
+    const syncIndexing: string[] = [];
     const searches: string[] = [];
     const client = createMockAdminClientWithInvoke(async (operation, params) => {
         if (operation.includes("_action/sync")) {
-            syncOps.push(...((params.body as SyncOp[]) ?? []));
+            const ops = (params.body as SyncOp[]) ?? [];
+            const headers = params.headers;
+            syncOps.push(...ops);
+            syncIndexing.push(
+                ...ops.map((o) => `${o.entity} ${headers?.["indexing-behavior"] ?? "-"}`)
+            );
             return {};
         }
         searches.push(operation);
@@ -58,7 +66,7 @@ function createMockShop(existing: ExistingShopData = {}): MockShop {
         return { data: { data: [] } };
     });
     const hydrator = new ShopwareHydrator(client);
-    return { hydrator, syncOps, searches };
+    return { hydrator, syncOps, syncIndexing, searches };
 }
 
 function baseProduct(overrides: Record<string, unknown> = {}): {
@@ -187,6 +195,18 @@ describe("ShopwareHydrator.hydrateEnvWithProductsDirect - removed options", () =
         expect(syncOps.indexOf(unlink as SyncOp)).toBeGreaterThan(
             syncOps.findIndex((o) => o.entity === "product")
         );
+    });
+
+    test("unlinks without indexing, like the product upload (the reindex follows)", async () => {
+        const { hydrator, syncIndexing } = createMockShop();
+
+        await hydrator.hydrateEnvWithProductsDirect(
+            [{ ...baseProduct(), removedOptionIds: ["opt-navy"] }],
+            "sc-1",
+            "nav-1"
+        );
+
+        expect(syncIndexing).toContain("product_property disable-indexing");
     });
 
     test("sends no delete when nothing was removed", async () => {
@@ -342,7 +362,7 @@ describe("ShopwareHydrator.hydrateEnvWithProductsDirect - full payload", () => {
         });
         expect(product).toEqual({
             id,
-            productNumber: `AI-${id}`,
+            productNumber: productNumberFor(id),
             name: "Test Product",
             description: "A product.",
             stock: 10,
@@ -512,5 +532,20 @@ describe("ShopwareHydrator.ensureProductCustomFieldSet", () => {
 
         expect(id).toBe("set-existing");
         expect(syncOps).toHaveLength(0);
+    });
+});
+
+describe("logUploadProgress", () => {
+    test("prints a line every 5,000 products, not for the last batch", () => {
+        const info = spyOn(logger, "info").mockImplementation(() => {});
+        try {
+            for (let done = 50; done <= 12_000; done += 50) logUploadProgress(done, 12_000);
+            expect(info.mock.calls.map((call) => call[0])).toEqual([
+                "  Uploaded 5000 of 12000 products...",
+                "  Uploaded 10000 of 12000 products...",
+            ]);
+        } finally {
+            info.mockRestore();
+        }
     });
 });

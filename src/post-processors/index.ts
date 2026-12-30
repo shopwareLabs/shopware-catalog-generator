@@ -15,6 +15,7 @@ import type { ShopwareApi } from "../shopware/api-helpers.js";
 import type { ShopwareCapabilities } from "../shopware/version.js";
 import type { HydratedBlueprint, ImageProvider, TextProvider } from "../types/index.js";
 
+import { DISABLE_INDEXING, reindexShop } from "../shopware/indexing.js";
 import { logger } from "../utils/index.js";
 
 // =============================================================================
@@ -71,6 +72,13 @@ export interface PostProcessorOptions {
      * Used by processors to conditionally render sections that depend on other processors.
      */
     activeProcessors?: string[];
+
+    /**
+     * Leave the shop unindexed after the processors. For chained runs (index once at the
+     * end) and large catalogs, where bin/console dal:refresh:index --use-queue with several
+     * workers is faster than the synchronous reindex over the API.
+     */
+    skipReindex?: boolean;
 }
 
 /** Default processing options */
@@ -122,6 +130,12 @@ export interface PostProcessor {
 
     /** Dependencies - processors that must run before this one */
     readonly dependsOn: string[];
+
+    /**
+     * Writes rows per product of `context.blueprint.products`. In a scaled catalog
+     * (`blueprint scale`) it runs once per upload slice; the others run once, with slice 0.
+     */
+    readonly perProduct?: boolean;
 
     /**
      * Process the SalesChannel
@@ -341,17 +355,40 @@ async function runBatch(
     return results;
 }
 
-/** Run selected post-processors with dependency ordering */
+/** Run selected post-processors with dependency ordering, then index the shop once */
 export async function runProcessors(
     context: PostProcessorContext,
     selected: string[]
 ): Promise<PostProcessorResult[]> {
+    const results = await runProcessorBatches(context, selected);
+    if (!importsData(context, selected)) {
+        await clearShopHttpCache(context);
+        return results;
+    }
+    return [...results, ...(await finishImport(context))];
+}
+
+/** Whether a run writes to Shopware (and so needs the reindex afterwards) */
+function importsData(context: PostProcessorContext, selected: string[]): boolean {
+    return !context.options.dryRun && selected.length > 0;
+}
+
+/**
+ * Run selected post-processors with dependency ordering, without the reindex and cache
+ * clear at the end (`finishImport`). Syncs skip indexing while they run.
+ */
+async function runProcessorBatches(
+    context: PostProcessorContext,
+    selected: string[],
+    active: string[] = selected
+): Promise<PostProcessorResult[]> {
     assertProcessorsExist(selected);
 
-    // Populate activeProcessors so processors can conditionally render optional sections
+    // Populate activeProcessors so processors can conditionally render optional sections.
+    // A later slice runs fewer processors, but the run still has all of them (`active`).
     const contextWithActive: PostProcessorContext = {
         ...context,
-        options: { ...context.options, activeProcessors: selected },
+        options: { ...context.options, activeProcessors: active },
     };
 
     const batches = groupParallelizable(registry.getAll(), selected);
@@ -361,13 +398,147 @@ export async function runProcessors(
     });
 
     const allResults: PostProcessorResult[] = [];
-    for (const [index, batch] of batches.entries()) {
-        const label = `${index + 1}/${batches.length}`;
-        allResults.push(...(await runBatch(batch, label, contextWithActive)));
+    const writes = importsData(context, selected);
+    if (writes) context.api.setSyncIndexing(DISABLE_INDEXING);
+    try {
+        for (const [index, batch] of batches.entries()) {
+            const label = `${index + 1}/${batches.length}`;
+            allResults.push(...(await runBatch(batch, label, contextWithActive)));
+        }
+    } finally {
+        if (writes) context.api.setSyncIndexing(null);
     }
-
-    await clearShopHttpCache(context);
     return allResults;
+}
+
+/**
+ * End of an import: index the shop once (unless `skipReindex`), then clear the shop HTTP
+ * cache. Dry runs do nothing. `generate` without processors calls it too: the product upload
+ * skips indexing, so the shop has to be indexed after it either way.
+ */
+export async function finishImport(context: PostProcessorContext): Promise<PostProcessorResult[]> {
+    if (context.options.dryRun) return [];
+    const results = context.options.skipReindex ? [] : await reindexAfterImport(context);
+    if (context.options.skipReindex) logReindexSkipped();
+    await clearShopHttpCache(context);
+    return results;
+}
+
+/** Slices of a catalog for `runProcessorsInSlices` */
+export interface CatalogSlices {
+    count: number;
+    /**
+     * Index of the first slice to run (0-based, default 0). A resumed run (`--from-slice`)
+     * starts later: the slices before it are never loaded or processed.
+     */
+    start?: number;
+    /** Blueprint with the products of slice `index` (generate uploads them here first) */
+    load: (index: number) => Promise<HydratedBlueprint>;
+}
+
+/**
+ * Run the processors over a catalog slice by slice (`blueprint scale`, 1M products do not
+ * fit in memory at once). Slice 0 runs every selected processor; later slices only the
+ * per-product ones (`perProduct`), the store-level ones (CMS, theme, customers, ...) are done.
+ * A resumed run (`slices.start` > 0) skips slice 0 and with it the store-level processors.
+ * The shop is indexed once at the end. Results are summed per processor.
+ */
+export async function runProcessorsInSlices(
+    context: PostProcessorContext,
+    selected: string[],
+    slices: CatalogSlices
+): Promise<PostProcessorResult[]> {
+    assertProcessorsExist(selected);
+    const start = slices.start ?? 0;
+    logResume(start, slices.count);
+    const results: PostProcessorResult[] = [];
+    for (let index = start; index < slices.count; index++) {
+        results.push(...(await runSlice(context, selected, slices, index)));
+    }
+    if (!importsData(context, selected)) {
+        await clearShopHttpCache(context);
+        return sumResultsByProcessor(results);
+    }
+    return [...sumResultsByProcessor(results), ...(await finishImport(context))];
+}
+
+/** "Resuming at slice 6/25 (slices 1-5 skipped)" for a resumed run */
+function logResume(start: number, count: number): void {
+    if (start === 0) return;
+    const skipped = start === 1 ? "slice 1" : `slices 1-${start}`;
+    logger.info(`Resuming at slice ${start + 1}/${count} (${skipped} skipped)`, { cli: true });
+}
+
+/** Load slice `index` and run its processors: all on slice 0, the per-product ones later */
+async function runSlice(
+    context: PostProcessorContext,
+    selected: string[],
+    slices: CatalogSlices,
+    index: number
+): Promise<PostProcessorResult[]> {
+    const blueprint = await slices.load(index);
+    const names =
+        index === 0 ? selected : selected.filter((name) => registry.get(name)?.perProduct === true);
+    logger.info(
+        `Slice ${index + 1}/${slices.count}: ${blueprint.products.length} products, ` +
+            `${names.length} processor(s)`,
+        { cli: true }
+    );
+    if (names.length === 0) return [];
+    return runProcessorBatches({ ...context, blueprint }, names, selected);
+}
+
+/** One result per processor, with the counts, errors and durations of all slices summed */
+function sumResultsByProcessor(results: PostProcessorResult[]): PostProcessorResult[] {
+    const byName = new Map<string, PostProcessorResult>();
+    for (const result of results) {
+        const sum = byName.get(result.name);
+        byName.set(
+            result.name,
+            sum
+                ? {
+                      name: result.name,
+                      processed: sum.processed + result.processed,
+                      skipped: sum.skipped + result.skipped,
+                      errors: [...sum.errors, ...result.errors],
+                      durationMs: sum.durationMs + result.durationMs,
+                  }
+                : result
+        );
+    }
+    return [...byName.values()];
+}
+
+function logReindexSkipped(): void {
+    logger.info(
+        "⊘ Reindex skipped: the storefront is incomplete until bin/console dal:refresh:index runs",
+        { cli: true }
+    );
+}
+
+/**
+ * Processor syncs skip indexing (one sync is ~3.5x faster without it), so the shop is
+ * indexed once here. Storefront data (category tree, cheapest price, streams, SEO URLs)
+ * is only correct after this, so a failure is an error result.
+ */
+async function reindexAfterImport(context: PostProcessorContext): Promise<PostProcessorResult[]> {
+    const started = Date.now();
+    try {
+        await reindexShop(context.api);
+        return [];
+    } catch (error) {
+        const message = `Indexing failed, run bin/console dal:refresh:index: ${errorMessage(error)}`;
+        logger.error(`✗ ${message}`, { cli: true });
+        return [
+            {
+                name: "indexing",
+                processed: 0,
+                skipped: 0,
+                errors: [message],
+                durationMs: Date.now() - started,
+            },
+        ];
+    }
 }
 
 /**

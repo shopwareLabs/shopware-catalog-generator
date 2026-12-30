@@ -16,7 +16,7 @@ import type {
 import { PropertyCache } from "../property-cache.js";
 import { DEFAULT_VARIANT_SETTINGS } from "../types/index.js";
 import { executeWithRetry, logger, toKebabCase } from "../utils/index.js";
-import { capVariantConfigs, pickPreferredOptions, pickOptions } from "./variant-settings.js";
+import { capVariantConfigs, pickPreferredOptions } from "./variant-settings.js";
 
 const PropertyOptionsResponseSchema = z.object({
     groupName: z.string(),
@@ -39,6 +39,11 @@ export interface VariantProductContext {
     productId?: string;
     /** Preferred colours, the product's own colour first (then the AI's choice) */
     colors?: string[];
+    /**
+     * The product's own property values. Its value of a variant group stays one of the
+     * options, so the name, description and properties match a variant ("128GB").
+     */
+    properties?: ReadonlyArray<{ group: string; value: string }>;
 }
 
 export class VariantResolver {
@@ -89,7 +94,10 @@ export class VariantResolver {
                 seed
             );
         }
-        return pickOptions(pool, this.settings.options, seed);
+        const own = productContext.properties?.find(
+            (p) => p.group.trim().toLowerCase() === groupName.trim().toLowerCase()
+        )?.value;
+        return pickPreferredOptions(own ? [own] : [], pool, this.settings.options, seed);
     }
 
     /**

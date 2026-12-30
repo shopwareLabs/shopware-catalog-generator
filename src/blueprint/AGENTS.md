@@ -20,8 +20,9 @@ blueprint/
 ├── variant-settings.ts   # Variant settings (resolve, assign, pick, cap, re-pick) - no AI
 ├── cost-estimator.ts     # Hydration + translation cost forecast (no AI): tokens, images, USD
 ├── color-system.ts       # Colour system (no AI): normalise shades, "Color" + "Color family" groups
-├── property-synonyms.ts  # Merge synonym property groups before upload, find single-option groups (no AI)
+├── property-synonyms.ts  # Merge synonym property groups before upload (keeps multi-value groups), find single-option groups (no AI)
 ├── price-display.ts      # applyPriceDisplay: one product per product box price line, sale style split (no AI)
+├── scale.ts              # scaleCatalog: copy a hydrated seed to N products for load tests (no AI)
 ├── index.ts              # Re-exports
 └── hydrators/            # Specialized hydration modules
     ├── category.ts       # Category names/descriptions via AI
@@ -140,6 +141,35 @@ colour gets an edited copy of each parent view via `ImageProvider.editImage`:
 - `countVariantImages()` feeds the cost forecast before the colours are known (upper bound)
 - Upload: the `variant-images` post-processor puts the cached copies on the colour variants
   (own gallery + cover, own `Color family`), see `src/post-processors/AGENTS.md`
+- Products with `metadata.imageSourceId` (scale copies) get no tasks and are not counted: they
+  use the colour images of their source product
+
+### Scale (load-test catalogs)
+
+`scale.ts` has `scaleCatalog(seed, { name, products })`, a pure function used by
+`blueprint scale` (`src/services/scale-service.ts`). It copies a hydrated seed until the
+catalog has `products` products:
+
+- One category tree: the seed's, with IDs `deterministicUUID("scale:{name}:category:{seedId}:0")`
+  and its banners. Every copy goes into the categories of its seed product, so the navigation
+  keeps the seed's size and listings get deeper (an earlier version copied the tree per copy:
+  336 top-level menu entries at 10k products, unusable).
+- Product IDs: `deterministicUUID("scale:{name}:product:{seedId}:{k}")`. Copy 0 keeps the seed
+  name and price. Later copies get a model code (`scaledProductName`: "{seed name} KV-4821",
+  brand initials + a number unique per copy, seeded), a seeded price within
+  ±20%, a manufacturer number with `-{k}`, meta title and description derived from the new name,
+  no `priceDisplay` role, and `metadata.imageSourceId` = the copy-0 product.
+- Later copies keep the seed's `reviewCount` only in a seeded long tail (`COPY_REVIEW_SHARE`,
+  10%, `copyReviewCount`); the rest get 0. Most products of a real store have no reviews.
+- Every product gets a new EAN-13 (`generateEan13` from `generator.ts`).
+- Property groups, brand colours and variant settings come from the seed.
+- The returned blueprint holds only copy 0 plus `scale` (`ScaleRecipe`: total, `sliceSize`,
+  copy-0 ID → seed ID). `catalogSlice(blueprint, i)` builds slice _i_ in memory from copy 0
+  (`laterCopy`), so changes made to copy 0 at upload time (colour system, synonym merges,
+  property IDs) reach every copy. `catalogProductCount`, `catalogSliceCount` and
+  `catalogProductIds` (IDs only, for cleanup) read the recipe; a normal blueprint is one slice.
+- The slice size is rounded up to whole copies, so slice 0 holds copy 0 (the products that
+  own images and the price display roles) and every slice has each seed product.
 
 ### VariantResolver
 
@@ -158,7 +188,9 @@ Resolves variant configurations using a two-tier cache:
 - `assignVariantProducts()` — the generator marks exactly `round(n × share)` products as variant
   products, ranked by a seeded hash of their IDs (stable, a larger share keeps the smaller set)
 - `pickOptions()` / `pickPreferredOptions()` — seeded picks (`variant-options:${productId}:${group}`);
-  the product's default colour is always the first colour option
+  the product's default colour is always the first colour option. In other groups the product's
+  own value comes first (its "Storage: 128GB" property), so the name, description and properties
+  match a variant. Before, those options were random and the description could match none
 - `capVariantConfigs()` — keeps the cartesian product under `maxVariants`: shrink the largest other
   group to 2, then the colours to 2, then drop other groups from the end. The variant processor
   applies it again at upload time

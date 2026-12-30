@@ -6,6 +6,10 @@
  * 1. Reads images from local cache (generated during hydration)
  * 2. Uploads images to Shopware media
  * 3. Sets cover image and gallery images
+ *
+ * Products that share the images of another product (`metadata.imageSourceId`, made by
+ * `blueprint scale`) upload nothing: after the uploads, the source's media are linked to them
+ * in bulk (see shared-product-images.ts).
  */
 
 import type { BlueprintCategory, BlueprintProduct, ProductMetadata } from "../types/index.js";
@@ -28,6 +32,7 @@ import {
 import { CategoryImageProcessor } from "./category-image-processor.js";
 import { uploadImageWithRetry } from "./image-utils.js";
 import { errorMessage, syncWithRetry } from "./processor-utils.js";
+import { linkSharedProductImages, productsWithImageSource } from "./shared-product-images.js";
 
 /** Product with metadata and the number of its views that have a cached image */
 interface ProductWithCachedImages {
@@ -65,6 +70,7 @@ class ImageProcessorImpl implements PostProcessor {
     readonly name = "images";
     readonly description = "Upload pre-generated product/category images to Shopware";
     readonly dependsOn: string[] = [];
+    readonly perProduct = true;
 
     async process(context: PostProcessorContext): Promise<PostProcessorResult> {
         const startTime = Date.now();
@@ -88,6 +94,7 @@ class ImageProcessorImpl implements PostProcessor {
 
         if (context.options.dryRun) {
             logDryRunPlan(products, categories);
+            logDryRunSharedImages(productsWithImageSource(context.blueprint.products).length);
             return {
                 name: this.name,
                 processed: products.length,
@@ -100,11 +107,12 @@ class ImageProcessorImpl implements PostProcessor {
         const errors: string[] = [];
         const tally = await this.uploadAllProductImages(context, products, errors);
         await uploadAllCategoryBanners(context, categories, errors);
+        const shared = await linkSharedProductImages(context, errors);
 
         return {
             name: this.name,
-            processed: tally.processed,
-            skipped: tally.skipped,
+            processed: tally.processed + shared.linked,
+            skipped: tally.skipped + shared.skipped,
             errors,
             durationMs: Date.now() - startTime,
         };
@@ -157,7 +165,9 @@ class ImageProcessorImpl implements PostProcessor {
     ): ProductWithCachedImages[] {
         const result: ProductWithCachedImages[] = [];
 
+        // Products with an image source have no own images (linked after the uploads)
         for (const product of context.blueprint.products) {
+            if (product.metadata.imageSourceId) continue;
             const metadata = context.cache.loadProductMetadata(
                 context.salesChannelName,
                 product.id
@@ -397,8 +407,8 @@ class ImageProcessorImpl implements PostProcessor {
                     cli: true,
                 });
 
-                // Collect media IDs before deleting product_media
-                const mediaIds = productMedia.map((pm) => pm.mediaId);
+                // Collect media IDs before deleting product_media (copies share media)
+                const mediaIds = [...new Set(productMedia.map((pm) => pm.mediaId))];
 
                 // Step 3: Delete product_media entries
                 const productMediaIds = productMedia.map((pm) => pm.id);
@@ -466,6 +476,14 @@ function logDryRunPlan(products: ProductWithCachedImages[], categories: Blueprin
     }
 }
 
+/** Log how many products would get the images of their source product */
+function logDryRunSharedImages(count: number): void {
+    if (count === 0) return;
+    logger.info(`    [DRY RUN] ${count} products would share the images of their source`, {
+        cli: true,
+    });
+}
+
 /** Load every cached view image of a product and give each new media IDs */
 function loadCachedProductImages(
     context: PostProcessorContext,
@@ -509,10 +527,14 @@ async function uploadAllCategoryBanners(
     );
 
     const uploadedCategories = results.filter(Boolean).length;
-    logger.info(`    ✓ Uploaded banners for ${uploadedCategories} categories`, { cli: true });
+    logger.info(
+        `    ✓ Banners: ${uploadedCategories} uploaded or relinked, ` +
+            `${categories.length - uploadedCategories} reused or skipped`,
+        { cli: true }
+    );
 }
 
-/** Upload the cached banner of one category; returns true when it was linked */
+/** Upload the cached banner of one category; true when it was uploaded or relinked */
 async function uploadCategoryBanner(
     context: PostProcessorContext,
     categoryProcessor: CategoryImageProcessor,
@@ -531,8 +553,7 @@ async function uploadCategoryBanner(
             context,
             category.id,
             category.name,
-            cachedImage,
-            true
+            cachedImage
         );
     } catch (error) {
         errors.push(`Failed to upload banner for ${category.name}: ${errorMessage(error)}`);

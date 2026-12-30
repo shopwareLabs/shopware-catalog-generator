@@ -15,7 +15,7 @@ import type { PostProcessorContext } from "./index.js";
 
 import { searchAllByFilter } from "../shopware/api-helpers.js";
 import { logger } from "../utils/index.js";
-import { syncWithRetry } from "./processor-utils.js";
+import { syncInChunks } from "./processor-utils.js";
 
 /** `product.variantListingConfig` as written to Shopware */
 export interface VariantListingConfig {
@@ -88,7 +88,7 @@ async function resolveMainVariantId(
 }
 
 /**
- * Write the listing config of every variant parent (one sync). Returns an error message
+ * Write the listing config of every variant parent (in chunks). Returns an error message
  * on failure, null on success.
  */
 export async function applyVariantListing(
@@ -106,15 +106,13 @@ export async function applyVariantListing(
             ),
         }))
     );
-    const response = await syncWithRetry(context, "variant listing config", {
-        variantListing: { entity: "product", action: "upsert", payload },
-    });
-    if (response.ok) {
+    const result = await syncInChunks(context, "variantListing", "product", "upsert", payload);
+    if (result.errors.length === 0) {
         const configured = payload.filter((p) => p.variantListingConfig !== null).length;
         logger.info(`    ✓ Listing display set for ${configured} variant products`, { cli: true });
         return null;
     }
-    const message = `Failed to set the variant listing config: ${response.status} ${response.errorText ?? ""}`;
-    logger.warn(message.trim(), { cli: true });
-    return message.trim();
+    const message = `Failed to set the variant listing config: ${result.errors.join("; ")}`;
+    logger.warn(message, { cli: true });
+    return message;
 }

@@ -21,6 +21,7 @@ import {
     blueprintEstimate,
     blueprintHydrate,
     blueprintInspire,
+    blueprintScale,
     blueprintTranslate,
 } from "./cli/blueprint.js";
 import { generate, processCommand } from "./cli/generate.js";
@@ -93,6 +94,14 @@ const stringFlag = (flags: CliFlags, key: string): string | undefined => {
     return typeof value === "string" ? value : undefined;
 };
 
+/** Number value of a flag; a flag without value or a non-number is NaN, so validation rejects it */
+const numberFlag = (flags: CliFlags, key: string): number | undefined => {
+    const value = flags[key];
+    if (value === undefined || value === false) return undefined;
+    if (typeof value !== "string" || value.trim() === "") return Number.NaN;
+    return Number(value);
+};
+
 function parseCliArgs(): CliArgs {
     const args = process.argv.slice(2);
 
@@ -103,6 +112,7 @@ function parseCliArgs(): CliArgs {
     const command = args[0] as CliArgs["command"];
     const flags = parseFlags(command, args.slice(1));
     const products = flags.products;
+    const sliceSize = flags["slice-size"];
     const only = stringFlag(flags, "only");
 
     return {
@@ -111,13 +121,17 @@ function parseCliArgs(): CliArgs {
         name: stringFlag(flags, "name"),
         description: stringFlag(flags, "description"),
         url: stringFlag(flags, "url"),
+        seed: stringFlag(flags, "seed"),
         // A bare --products stays NaN, so validation rejects it instead of using the default
         products: products ? parseInt(String(products), 10) : undefined,
+        sliceSize: sliceSize ? parseInt(String(sliceSize), 10) : undefined,
         target: stringFlag(flags, "target"),
         interactive: flags.i === true || flags.interactive === true,
         only: only ? only.split(",") : undefined,
         dryRun: flags["dry-run"] === true,
         noTemplate: flags["no-template"] === true,
+        skipReindex: flags["skip-reindex"] === true,
+        fromSlice: numberFlag(flags, "from-slice"),
         rehydrate: flags.rehydrate === true,
         type: stringFlag(flags, "type"),
         languages: stringFlag(flags, "languages"),
@@ -142,6 +156,7 @@ Commands:
   blueprint translate Translate the hydrated catalog into other languages (AI)
   blueprint fix      Fix placeholder names in hydrated blueprint
   blueprint inspire  Crawl a website and save inspiration.json to guide AI generation
+  blueprint scale    Copy a hydrated seed store to N products for load tests (no AI calls)
   generate           Full flow: create + hydrate + upload to Shopware
   process            Run post-processors on existing SalesChannel
   image fix          Regenerate images (product, category, cms, or theme)
@@ -151,7 +166,9 @@ Options:
   --name=<name>         SalesChannel name (required for most commands)
   --description=<text>  Store description for AI generation
   --url=<url>           Website URL to crawl (for blueprint inspire)
+  --seed=<name>         [blueprint scale] Hydrated store to copy (cache or published template)
   --products=<n>        Number of products (default: 90)
+  --slice-size=<n>      [blueprint scale] Products per upload slice (default: 10000)
   --target=<name>       Target name or ID (for image fix)
   --type=<type>         Image fix type: product, category, cms, or theme
   --only=<list>         Comma-separated list:
@@ -169,8 +186,13 @@ Options:
                         with 'blueprint hydrate --only=variants' (the share is fixed per blueprint)
   --formality=<value>   [blueprint translate] formal or informal (default: AI decides per language)
   --force               [blueprint translate] Translate everything again (ignore cached translations)
+                        [blueprint scale] Replace an existing hydrated blueprint of the new store
   --dry-run             Log actions without executing
   --no-template         [generate only] Skip checking for pre-generated templates
+  --skip-reindex        [generate, process] Leave the shop unindexed after the post-processors
+                        (run bin/console dal:refresh:index yourself; for chained runs)
+  --from-slice=<n>      [generate, process] Resume a scaled catalog at slice n (1-based, like the
+                        log line "Slice 6/25"); earlier slices are not uploaded or processed again
   --e2e=<dir>           [template metadata] e2e-results/<timestamp> of a test-e2e-lanes.sh run
   -i, --interactive     Run interactive wizard
 
@@ -185,6 +207,7 @@ Examples:
   bun run src/main.ts blueprint hydrate --name=furniture --only=variants --variant-colors=6
   bun run src/main.ts blueprint translate --name=furniture --languages=de-DE,fr-FR
   bun run src/main.ts blueprint fix --name=furniture
+  bun run src/main.ts blueprint scale --name=loadtest --seed=electronics --products=10000
   bun run src/main.ts generate --name=furniture --description="Wood furniture store"
   bun run src/main.ts process --name=furniture --only=images,manufacturers
   bun run src/main.ts image fix --name=beauty --target="Eyelash Curler - Silver"
@@ -226,9 +249,10 @@ const SUBCOMMAND_GROUPS = new Map<string, SubcommandGroup>([
                 ["fix", blueprintFix],
                 ["inspire", blueprintInspire],
                 ["translate", blueprintTranslate],
+                ["scale", blueprintScale],
             ]),
             missingMessage:
-                "blueprint requires subcommand: create, estimate, hydrate, translate, fix, or inspire",
+                "blueprint requires subcommand: create, estimate, hydrate, translate, fix, inspire, or scale",
         },
     ],
     [

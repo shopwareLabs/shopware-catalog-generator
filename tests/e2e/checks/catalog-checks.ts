@@ -8,10 +8,14 @@ import type { FeatureCheck, FeatureCheckContext, FeatureCheckOutcome } from "./t
 import { collectVariantImageTasks } from "../../../src/blueprint/hydrators/index.js";
 import { blueprintVariantSettings, capVariantConfigs } from "../../../src/blueprint/index.js";
 import { COLOR_FAMILY_GROUP_ID, COLOR_FAMILY_GROUP_NAME } from "../../../src/fixtures/index.js";
+import { ConcurrencyLimiter } from "../../../src/utils/index.js";
 import { fail, pass, skip, visibleIn } from "./types.js";
 
 /** Parents per children query: 5 × max 100 variants stays within the 500 row limit */
 const PARENTS_PER_QUERY = 5;
+
+/** Parallel children queries; load-test catalogs have thousands of variant parents */
+const PARALLEL_QUERIES = 4;
 
 interface VariantRow {
     id: string;
@@ -38,13 +42,14 @@ async function loadVariants(
     context: FeatureCheckContext,
     parentIds: string[]
 ): Promise<Map<string, VariantRow[]>> {
-    const batches = await Promise.all(
-        chunk(parentIds, PARENTS_PER_QUERY).map((ids) =>
-            context.api.searchEntities<VariantRow>(
-                "product",
-                [{ type: "equalsAny", field: "parentId", value: ids }],
-                { limit: 500, associations: { options: {} } }
-            )
+    const batches = await new ConcurrencyLimiter(PARALLEL_QUERIES).all(
+        chunk(parentIds, PARENTS_PER_QUERY).map(
+            (ids) => () =>
+                context.api.searchEntities<VariantRow>(
+                    "product",
+                    [{ type: "equalsAny", field: "parentId", value: ids }],
+                    { limit: 500, associations: { options: {} } }
+                )
         )
     );
     const byParent = new Map<string, VariantRow[]>(parentIds.map((id) => [id, []]));

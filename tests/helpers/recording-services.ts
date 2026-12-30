@@ -26,6 +26,7 @@ export function recordingServices(calls: ServiceCall[]): CommandServices {
         hydrateBlueprint: async (...a) => record("hydrateBlueprint")(...a),
         inspireBlueprint: async (...a) => record("inspireBlueprint")(...a),
         fixBlueprint: async (...a) => record("fixBlueprint")(...a),
+        scaleBlueprint: async (...a) => record("scaleBlueprint")(...a),
         fixImages: async (...a) => record("fixImages")(...a),
         writeTemplateMetadata: (...a) => record("writeTemplateMetadata")(...a),
         runProcessors: async (...a) => record("runProcessors")(...a),

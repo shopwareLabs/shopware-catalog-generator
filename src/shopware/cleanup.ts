@@ -1,7 +1,7 @@
 import type { Schemas } from "./admin-client.js";
 import type { SearchResult } from "./api-types.js";
 
-import { logger } from "../utils/index.js";
+import { isTransientShopwareSyncError, logger, sleep } from "../utils/index.js";
 import { ShopwareClient } from "./client.js";
 
 /** Media file checked by the orphaned product media cleanup */
@@ -42,6 +42,8 @@ export interface SalesChannelCleanupResult {
 }
 
 const MEDIA_PREVIEW_LIMIT = 20;
+/** Products or categories per delete sync: one sync with 10k products ran into a 2 min timeout */
+const DELETE_BATCH_SIZE = 250;
 const PROPERTY_GROUP_DELETE_BATCH = 50;
 const PROPERTY_OPTION_DELETE_BATCH = 100;
 
@@ -154,17 +156,19 @@ export class ShopwareCleanup extends ShopwareClient {
         }
 
         // Find all products in this category
-        const { data: productsData } = await this.getClient().invoke(
-            "searchProduct post /search/product",
+        const products = await this.fetchAllPages<Schemas["Product"]>(
+            async (body) => {
+                const { data } = await this.getClient().invoke(
+                    "searchProduct post /search/product",
+                    { body }
+                );
+                return data as { data?: Schemas["Product"][]; total?: number };
+            },
             {
-                body: {
-                    limit: 500,
-                    filter: [{ type: "equals", field: "categories.id", value: category.id }],
-                },
+                filter: [{ type: "equals", field: "categories.id", value: category.id }],
+                includes: { product: ["id"] },
             }
         );
-        const productsResult = productsData as SearchResult<Schemas["Product"]>;
-        const products = productsResult.data ?? [];
 
         if (products.length === 0) {
             logger.info(`No products found in category "${categoryName}".`);
@@ -173,8 +177,11 @@ export class ShopwareCleanup extends ShopwareClient {
 
         logger.info(`Deleting ${products.length} products from "${categoryName}"...`);
 
-        const deletePayload = products.map((p) => ({ id: p.id }));
-        await this.sync([{ entity: "product", action: "delete", payload: deletePayload }]);
+        await this.deleteInBatches(
+            "product",
+            products.map((p) => p.id),
+            DELETE_BATCH_SIZE
+        );
 
         logger.info(`Deleted ${products.length} products.`);
         return products.length;
@@ -495,8 +502,11 @@ export class ShopwareCleanup extends ShopwareClient {
 
         logger.info(`Deleting ${products.length} products from SalesChannel...`);
 
-        const deletePayload = products.map((p) => ({ id: p.id }));
-        await this.sync([{ entity: "product", action: "delete", payload: deletePayload }]);
+        await this.deleteInBatches(
+            "product",
+            products.map((p) => p.id),
+            DELETE_BATCH_SIZE
+        );
 
         logger.info(`Deleted ${products.length} products.`);
         return products.length;
@@ -525,8 +535,11 @@ export class ShopwareCleanup extends ShopwareClient {
         );
         if (products.length === 0) return 0;
 
-        const payload = products.map((p) => ({ id: p.id }));
-        await this.sync([{ entity: "product", action: "delete", payload }]);
+        await this.deleteInBatches(
+            "product",
+            products.map((p) => p.id),
+            DELETE_BATCH_SIZE
+        );
         logger.info(`Deleted ${products.length} leftover products.`);
         return products.length;
     }
@@ -581,8 +594,11 @@ export class ShopwareCleanup extends ShopwareClient {
 
         logger.info(`Deleting ${categories.length} categories...`);
 
-        const deletePayload = categories.map((c) => ({ id: c.id }));
-        await this.sync([{ entity: "category", action: "delete", payload: deletePayload }]);
+        await this.deleteInBatches(
+            "category",
+            categories.map((c) => c.id),
+            DELETE_BATCH_SIZE
+        );
 
         logger.info(`Deleted ${categories.length} categories.`);
         return categories.length;
@@ -635,8 +651,9 @@ export class ShopwareCleanup extends ShopwareClient {
     // =========================================================================
 
     /**
-     * Generic paginated search using a callback function.
-     * The callback receives the search body and returns the result.
+     * Generic paginated search using a callback function. Reads until a page comes back
+     * short, without a page cap (a cap of 100 pages stopped at 50,000 rows) and without a
+     * total count (expensive on large tables).
      */
     private async fetchAllPages<T>(
         searchFn: (body: Record<string, unknown>) => Promise<{ data?: T[]; total?: number }>,
@@ -644,42 +661,15 @@ export class ShopwareCleanup extends ShopwareClient {
         pageSize = 500
     ): Promise<T[]> {
         const allItems: T[] = [];
-        let page = 1;
-        let hasMore = true;
 
-        logger.info(`  [Pagination] Starting fetch...`);
-
-        while (hasMore) {
-            const body = {
-                ...options,
-                limit: pageSize,
-                page,
-                "total-count-mode": 1,
-            };
-
-            logger.info(`  [Pagination] Requesting page ${page} (limit: ${pageSize})...`);
-
-            const result = await searchFn(body);
+        for (let page = 1; ; page++) {
+            const result = await searchFn({ ...options, limit: pageSize, page });
             const items = result.data ?? [];
-            const total = result.total ?? 0;
-
-            logger.info(
-                `  [Pagination] Page ${page}: received ${items.length} items, total reported: ${total}`
-            );
-
             allItems.push(...items);
-            hasMore = allItems.length < total && items.length > 0;
-
-            if (hasMore) {
-                logger.info(`  [Pagination] Fetched ${allItems.length}/${total}, continuing...`);
-            }
-
-            page++;
-
-            if (page > 100) {
-                logger.warn(`  [Pagination] Safety limit reached at page 100, stopping.`);
-                break;
-            }
+            logger.info(
+                `  [Pagination] Page ${page}: ${items.length} items (${allItems.length} so far)`
+            );
+            if (items.length < pageSize) break;
         }
 
         logger.info(`  [Pagination] Complete: ${allItems.length} total items fetched.`);
@@ -725,12 +715,32 @@ export class ShopwareCleanup extends ShopwareClient {
     }
 
     /**
+     * Sync that retries deadlocks and lock timeouts (3 attempts, 500 ms doubled). Queue
+     * workers still indexing the deleted rows write the same tables.
+     */
+    private async syncWithDeadlockRetry(ops: Parameters<ShopwareClient["sync"]>[0]): Promise<void> {
+        for (let attempt = 1; ; attempt++) {
+            try {
+                await this.sync(ops);
+                return;
+            } catch (error) {
+                const retry = attempt < 3 && isTransientShopwareSyncError(errorMessage(error));
+                if (!retry) throw error;
+                logger.warn(`Deadlock on delete, retrying (${attempt}/2)`);
+                await sleep(500 * 2 ** (attempt - 1));
+            }
+        }
+    }
+
+    /**
      * Delete entities with sync delete operations in batches
      */
     private async deleteInBatches(entity: string, ids: string[], batchSize: number): Promise<void> {
         for (let i = 0; i < ids.length; i += batchSize) {
             const batch = ids.slice(i, i + batchSize);
-            await this.sync([{ entity, action: "delete", payload: batch.map((id) => ({ id })) }]);
+            await this.syncWithDeadlockRetry([
+                { entity, action: "delete", payload: batch.map((id) => ({ id })) },
+            ]);
 
             if (ids.length > batchSize) {
                 logger.info(`  Deleted ${i + batch.length}/${ids.length}...`);

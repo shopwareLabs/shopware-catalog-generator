@@ -67,6 +67,7 @@ The `cms-home` processor is unique among CMS processors:
 - Assigns CMS page to the root category via `cmsPageId` (no landing page entity)
 - Uses template-based text with dynamic values from the blueprint (no AI hydration)
 - Generates one hero image per store
+- Re-runs rewrite the two text slots of the existing page (default language) with the current product and category counts (`homeSlotUpdates`, `loadCmsPage` from `cms-page-loader.ts`); the `translations` processor rewrites the other languages
 
 The homepage includes a `text-teaser-section` (hero image + welcome text) followed by a standard product listing with sidebar filters.
 

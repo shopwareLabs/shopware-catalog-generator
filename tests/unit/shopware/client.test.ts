@@ -2,6 +2,7 @@
  * Unit tests for ShopwareClient sales channel lookups (name match + Storefront-type fallback).
  */
 
+import { ApiClientError } from "@shopware/api-client";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { ShopwareClient } from "../../../src/shopware/client.js";
@@ -215,5 +216,52 @@ describe("ShopwareClient.searchAllPropertyGroups", () => {
 
         expect(await client.searchAllPropertyGroups()).toHaveLength(1);
         expect(requests).toBe(1);
+    });
+});
+
+/** Exposes the protected sync for tests */
+class SyncingClient extends ShopwareClient {
+    runSync(): Promise<void> {
+        return this.sync([{ entity: "product", action: "upsert", payload: [] }]);
+    }
+}
+
+describe("ShopwareClient.sync", () => {
+    test("retries once with a new token when Shopware rejects the token (401)", async () => {
+        let calls = 0;
+        const admin = createMockAdminClientWithInvoke(async () => {
+            calls++;
+            if (calls === 1) throw new ApiClientError(new Response(null, { status: 401 }));
+            return { data: {} };
+        });
+
+        await new SyncingClient(admin).runSync();
+
+        expect(calls).toBe(2);
+        expect(admin.setSessionData).toHaveBeenCalledWith(
+            expect.objectContaining({ expirationTime: 0 })
+        );
+    });
+
+    test("does not retry other errors", async () => {
+        let calls = 0;
+        const admin = createMockAdminClientWithInvoke(async () => {
+            calls++;
+            throw new ApiClientError(new Response(null, { status: 400 }));
+        });
+
+        await expect(new SyncingClient(admin).runSync()).rejects.toThrow();
+        expect(calls).toBe(1);
+    });
+
+    test("fails when the retry is rejected too", async () => {
+        let calls = 0;
+        const admin = createMockAdminClientWithInvoke(async () => {
+            calls++;
+            throw new ApiClientError(new Response(null, { status: 401 }));
+        });
+
+        await expect(new SyncingClient(admin).runSync()).rejects.toThrow();
+        expect(calls).toBe(2);
     });
 });

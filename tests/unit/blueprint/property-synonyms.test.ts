@@ -81,6 +81,38 @@ describe("mergeSynonymPropertyGroups", () => {
         ]);
     });
 
+    test("keeps every value of groups with several values per product", () => {
+        // A merge of other groups used to dedupe every group per product, so a variant
+        // parent kept only its first colour family and the variants showed the wrong one
+        const bp = blueprintWith(
+            [
+                product("a", [
+                    ["Color family", "Gray"],
+                    ["Color family", "Blue"],
+                    ["Color family", "Silver"],
+                    ["Features", "Foldable"],
+                    ["Features", "Light"],
+                ]),
+                product("b", [["Feature", "Light"]]),
+                product("c", [["Feature", "Waterproof"]]),
+            ],
+            [
+                group("Color family", ["Gray", "Blue", "Silver"]),
+                group("Feature", ["Light", "Waterproof"]),
+                group("Features", ["Foldable", "Light"]),
+            ]
+        );
+
+        expect(mergeSynonymPropertyGroups(bp)).toEqual([{ from: "Features", to: "Feature" }]);
+        expect(bp.products[0]?.metadata.properties).toEqual([
+            { group: "Color family", value: "Gray" },
+            { group: "Color family", value: "Blue" },
+            { group: "Color family", value: "Silver" },
+            { group: "Feature", value: "Foldable" },
+            { group: "Feature", value: "Light" },
+        ]);
+    });
+
     test("never renames colour or variant groups and leaves unrelated groups alone", () => {
         const variantParent = createTestProduct({
             id: "v",

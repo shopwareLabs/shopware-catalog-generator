@@ -30,7 +30,7 @@ import { singleOptionGroupNames } from "../blueprint/property-synonyms.js";
 import {
     buildCategoryPath,
     convertBlueprintCategories,
-    findCategoryPathById,
+    buildCategoryPathById,
     hideEmptyCategories,
     logger,
 } from "../utils/index.js";
@@ -509,17 +509,19 @@ export async function syncProducts(
     const sendCustomFields = await ensureCustomFieldSet(dataHydrator, blueprint, shopware);
 
     const lookups: ProductLookups = {
-        categories: blueprint.categories,
+        categoryPathById: buildCategoryPathById(blueprint.categories),
         categoryIdMap,
         propertyOptionMap,
         flags: { sendProductType, sendOpenGraph, sendCustomFields },
     };
     const productsToCreate = blueprint.products.map((p) => toProductToCreate(p, lookups));
 
+    const rejectedIds: string[] = [];
     const synced = await dataHydrator.hydrateEnvWithProductsDirect(
         productsToCreate,
         salesChannel.id,
-        salesChannel.navigationCategoryId
+        salesChannel.navigationCategoryId,
+        (ids) => rejectedIds.push(...ids)
     );
     const failed = productsToCreate.length - synced;
     logger.info(`  Synced ${synced} products`, { cli: true });
@@ -528,7 +530,7 @@ export async function syncProducts(
             cli: true,
         });
     }
-    return { synced, failed };
+    return { synced, failed, rejectedIds };
 }
 
 type HydratedProduct = HydratedBlueprint["products"][number];
@@ -579,7 +581,8 @@ interface ProductFieldFlags {
 
 /** Everything needed to turn a blueprint product into an upload product */
 interface ProductLookups {
-    categories: HydratedBlueprint["categories"];
+    /** Blueprint category ID → category path, built once (was a tree walk per product) */
+    categoryPathById: Map<string, string>;
     categoryIdMap: Map<string, string>;
     propertyOptionMap: Map<string, { id: string; name: string }>;
     flags: ProductFieldFlags;
@@ -654,7 +657,7 @@ function resolveProductOptions(
 /** Blueprint category IDs mapped to Shopware category IDs via their paths */
 function resolveCategoryIds(p: HydratedProduct, lookups: ProductLookups): string[] {
     return p.categoryIds
-        .map((catId) => findCategoryPathById(lookups.categories, catId))
+        .map((catId) => lookups.categoryPathById.get(catId))
         .filter((path): path is string => path !== undefined)
         .map((path) => lookups.categoryIdMap.get(path))
         .filter((id): id is string => id !== undefined);

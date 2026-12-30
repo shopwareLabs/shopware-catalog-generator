@@ -85,6 +85,25 @@ describe("VariantResolver", () => {
         );
     });
 
+    test("keeps the product's own value of a variant group as the first option", async () => {
+        cache.createGroup("Storage", ["256GB", "512GB", "1TB", "2TB", "4TB"], "text");
+
+        const result = await resolver.resolveVariantConfigs(["Storage"], {
+            name: "Tablet",
+            category: "Tablets",
+            productId: "tablet-1",
+            properties: [
+                { group: "Screen Size", value: "11 inches" },
+                { group: "storage", value: "128GB" },
+            ],
+        });
+
+        // Without it the options were random and "128GB" in the description matched no variant
+        expect(result[0]?.selectedOptions[0]).toBe("128GB");
+        expect(result[0]?.selectedOptions).toHaveLength(3);
+        expect(result[0]?.priceModifiers["128GB"]).toBe(1);
+    });
+
     test("uses color fallback from universal cache", async () => {
         cache.seedDefaults();
 

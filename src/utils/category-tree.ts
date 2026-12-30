@@ -330,6 +330,23 @@ export function hideEmptyCategories(
 }
 
 /**
+ * Map every blueprint category ID to its full path, in one walk of the tree. Use this
+ * instead of findCategoryPathById() in loops over products.
+ */
+export function buildCategoryPathById(
+    categories: BlueprintCategory[],
+    parentPath: string | null = null,
+    result: Map<string, string> = new Map()
+): Map<string, string> {
+    for (const cat of categories) {
+        const path = buildCategoryPath(parentPath, cat.name);
+        result.set(cat.id, path);
+        buildCategoryPathById(cat.children, path, result);
+    }
+    return result;
+}
+
+/**
  * Find category path by ID in a blueprint category tree.
  * Returns the full path string for a given category ID.
  *

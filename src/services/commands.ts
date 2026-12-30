@@ -28,6 +28,7 @@ import { cleanupGlobal, cleanupSalesChannelData } from "./cleanup-service.js";
 import { resolveLanguageSelection } from "./generate-request.js";
 import { runProcessorsForSalesChannel } from "./generate-service.js";
 import { fixImages, IMAGE_FIX_TYPES } from "./image-fix-service.js";
+import { scaleBlueprint } from "./scale-service.js";
 import { writeTemplateMetadata } from "./template-service.js";
 import { estimateTranslation, translateBlueprint } from "./translation-service.js";
 import { variantOverridesFromParams, variantSettingParams } from "./variant-params.js";
@@ -43,6 +44,7 @@ export interface CommandServices {
     hydrateBlueprint: typeof hydrateBlueprint;
     inspireBlueprint: typeof inspireBlueprint;
     fixBlueprint: typeof fixBlueprint;
+    scaleBlueprint: typeof scaleBlueprint;
     fixImages: typeof fixImages;
     writeTemplateMetadata: typeof writeTemplateMetadata;
     runProcessors: typeof runProcessorsForSalesChannel;
@@ -63,6 +65,7 @@ const DEFAULT_SERVICES: CommandServices = {
     hydrateBlueprint,
     inspireBlueprint,
     fixBlueprint,
+    scaleBlueprint,
     fixImages,
     writeTemplateMetadata,
     runProcessors: runProcessorsForSalesChannel,
@@ -331,6 +334,48 @@ export const BLUEPRINT_FIX = defineCommand({
 // Images, templates, post-processors
 // =============================================================================
 
+export const BLUEPRINT_SCALE = defineCommand({
+    tool: "blueprint_scale",
+    description:
+        "Build a large hydrated blueprint for a new SalesChannel from a hydrated seed store, " +
+        "without AI calls (load tests). Copies the seed's products into the seed's category tree " +
+        "until the product count is reached; copies get a model code ('... KV-4821'), " +
+        "deterministic IDs and share the seed's images. Upload it with generate.",
+    params: {
+        name: nameParam,
+        seed: z
+            .string()
+            .describe(
+                "Hydrated store to copy (from the cache, else a published template, e.g. 'electronics')"
+            ),
+        products: z.number().int().positive().describe("Number of products of the new catalog"),
+        sliceSize: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .describe(
+                "Products per upload slice (default 10000, rounded up to whole copies of the seed). " +
+                    "generate builds one slice at a time in memory"
+            ),
+        force: z
+            .boolean()
+            .default(false)
+            .describe("Replace an existing hydrated blueprint of the new store"),
+    },
+    run: (args, { services }) =>
+        withValidName(args.name, (name) =>
+            withValidName(args.seed, (seed) =>
+                services.scaleBlueprint(name, {
+                    seed,
+                    products: args.products,
+                    sliceSize: args.sliceSize,
+                    force: args.force,
+                })
+            )
+        ),
+});
+
 export const IMAGE_FIX = defineCommand({
     tool: "image_fix",
     description:
@@ -388,10 +433,29 @@ export const PROCESS = defineCommand({
             .optional()
             .describe("List of processors to run. If omitted, runs all processors."),
         dryRun: z.boolean().default(false).describe("Preview actions without making changes"),
+        skipReindex: z
+            .boolean()
+            .default(false)
+            .describe(
+                "Do not index the shop afterwards. The storefront is incomplete until " +
+                    "bin/console dal:refresh:index runs (for chained runs and large catalogs)"
+            ),
+        fromSlice: z
+            .number()
+            .int()
+            .positive()
+            .default(1)
+            .describe(
+                'Resume a scaled catalog (blueprint_scale) at this slice, 1-based like the log line "Slice 6/25". ' +
+                    "Earlier slices and the store-level processors are skipped"
+            ),
     },
     run: (args, { services }) =>
         withValidName(args.name, (name) =>
-            services.runProcessors(name, args.processors ?? [], args.dryRun)
+            services.runProcessors(name, args.processors ?? [], args.dryRun, {
+                skipReindex: args.skipReindex,
+                fromSlice: args.fromSlice,
+            })
         ),
 });
 

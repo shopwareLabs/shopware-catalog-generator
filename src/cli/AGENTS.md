@@ -6,7 +6,7 @@ Internal documentation for AI agents working on the CLI module, and complete ref
 
 The CLI is a thin router in `main.ts` that parses args and delegates to focused modules:
 
-- `blueprint.ts` — `blueprint create`, `blueprint hydrate`, `blueprint fix`, `blueprint inspire`
+- `blueprint.ts` — `blueprint create`, `blueprint hydrate`, `blueprint fix`, `blueprint inspire`, `blueprint scale`
 - `generate.ts` — `generate`, `process`
 - `image-fix.ts` — `image fix`
 - `template.ts` — `template metadata`
@@ -38,14 +38,16 @@ Full pipeline: create blueprint, hydrate with AI, upload to Shopware.
 bun run generate --name=music --description="Musical instruments and accessories"
 ```
 
-| Flag            | Type   | Default            | Description                               |
-| --------------- | ------ | ------------------ | ----------------------------------------- |
-| `--name`        | string | _(required)_       | SalesChannel name (becomes subdomain)     |
-| `--description` | string | `"{name} webshop"` | Context for AI generation                 |
-| `--products`    | number | `90`               | Number of products to generate            |
-| `--only`        | string | _(all)_            | Post-processors to run (comma-separated)  |
-| `--dry-run`     | flag   | `false`            | Preview actions without making changes    |
-| `--no-template` | flag   | `false`            | Skip checking for pre-generated templates |
+| Flag             | Type   | Default            | Description                                                                        |
+| ---------------- | ------ | ------------------ | ---------------------------------------------------------------------------------- |
+| `--name`         | string | _(required)_       | SalesChannel name (becomes subdomain)                                              |
+| `--description`  | string | `"{name} webshop"` | Context for AI generation                                                          |
+| `--products`     | number | `90`               | Number of products to generate                                                     |
+| `--only`         | string | _(all)_            | Post-processors to run (comma-separated)                                           |
+| `--dry-run`      | flag   | `false`            | Preview actions without making changes                                             |
+| `--no-template`  | flag   | `false`            | Skip checking for pre-generated templates                                          |
+| `--skip-reindex` | flag   | `false`            | Leave the shop unindexed after the post-processors (run `dal:refresh:index` later) |
+| `--from-slice`   | number | `1`                | Scaled catalog: resume at this slice (1-based, "Slice 6/25" in the log)            |
 
 ### Process
 
@@ -55,11 +57,13 @@ Run post-processors on an existing SalesChannel (already uploaded to Shopware).
 bun run process --name=music --only=images,manufacturers,customers
 ```
 
-| Flag        | Type   | Default      | Description                            |
-| ----------- | ------ | ------------ | -------------------------------------- |
-| `--name`    | string | _(required)_ | SalesChannel name                      |
-| `--only`    | string | _(all)_      | Processors to run (comma-separated)    |
-| `--dry-run` | flag   | `false`      | Preview actions without making changes |
+| Flag             | Type   | Default      | Description                                                                  |
+| ---------------- | ------ | ------------ | ---------------------------------------------------------------------------- |
+| `--name`         | string | _(required)_ | SalesChannel name                                                            |
+| `--only`         | string | _(all)_      | Processors to run (comma-separated)                                          |
+| `--dry-run`      | flag   | `false`      | Preview actions without making changes                                       |
+| `--skip-reindex` | flag   | `false`      | Leave the shop unindexed after the processors (chained runs, large catalogs) |
+| `--from-slice`   | number | `1`          | Scaled catalog: run the per-product processors from this slice on (1-based)  |
 
 ### Blueprint Create
 
@@ -187,6 +191,40 @@ bun run blueprint fix --name=music
 | Flag     | Type   | Default      | Description       |
 | -------- | ------ | ------------ | ----------------- |
 | `--name` | string | _(required)_ | SalesChannel name |
+
+### Blueprint Scale
+
+Build a large catalog for load tests from a hydrated seed store. No AI calls.
+
+```bash
+bun run blueprint scale --name=loadtest --seed=electronics --products=10000
+bun run generate --name=loadtest
+```
+
+| Flag           | Type    | Default      | Description                                                          |
+| -------------- | ------- | ------------ | -------------------------------------------------------------------- |
+| `--name`       | string  | _(required)_ | Name of the new SalesChannel                                         |
+| `--seed`       | string  | _(required)_ | Hydrated store to copy (cache, else published template)              |
+| `--products`   | number  | _(required)_ | Number of products of the new catalog                                |
+| `--slice-size` | number  | `10000`      | Products per upload slice (rounded up to whole copies of the seed)   |
+| `--force`      | boolean | `false`      | Replace an existing hydrated blueprint (old cache goes to the trash) |
+
+- The seed products are copied as often as needed into the seed's category tree (used once,
+  so the navigation stays the size of the seed).
+- Copy 0 keeps the seed names, prices and images. Later copies get a model code
+  ("{seed name} KV-4821"), a price within ±20% of the seed price and share the images
+  of their copy-0 product (`metadata.imageSourceId`).
+- IDs are deterministic, so re-runs and re-uploads upsert the same entities.
+- Only copy 0 and a recipe (`blueprint.scale`) are saved. `generate` and `process` build the
+  other copies slice by slice in memory, so neither the cache nor memory grows with the count.
+- Copies the seed's images, CMS texts, colour shades and store properties. Translations are
+  not copied.
+- Implementation: `scaleCatalog()` in `src/blueprint/scale.ts`, `scaleBlueprint()` in
+  `src/services/scale-service.ts`.
+- A crashed upload continues with `generate --name=loadtest --from-slice=6` (the 6 of the log
+  line "Slice 6/25"). Slices 1-5 are not uploaded or processed again, and neither are the
+  store-level processors. A value above the slice count, or above 1 for a catalog that is not
+  scaled, fails before anything is uploaded.
 
 ### Blueprint Inspire
 

@@ -13,21 +13,29 @@ const BASE_URL = "http://shop.test";
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
 /**
- * Fake AdminApiClient: invoke() simulates the official client's login by
- * storing a fresh session, or throws when login should fail.
+ * Fake AdminApiClient that renews like the official one (@shopware/api-client 1.8):
+ * invoke() logs in only when the stored session is already expired, without any
+ * margin, or throws when login should fail.
  */
 function createSessionClient(initial: SessionData, options: { loginFails?: boolean } = {}) {
     let session = { ...initial };
+    let logins = 0;
     const invoke = mock(async (_operation: string, _params: unknown) => {
+        if (session.expirationTime > Date.now()) return { data: {} };
         if (options.loginFails) throw new Error("invalid_client");
-        session = { accessToken: "fresh-token", expirationTime: Date.now() + ONE_HOUR_MS };
+        logins++;
+        session = { accessToken: `fresh-token`, expirationTime: Date.now() + ONE_HOUR_MS };
         return { data: {} };
     });
     const client = {
         invoke,
-        getSessionData: () => session,
+        getSessionData: () => ({ ...session }),
+        setSessionData: (data: SessionData) => {
+            session = { ...data };
+            return { ...session };
+        },
     } as unknown as AdminApiClient;
-    return { client, invoke };
+    return { client, invoke, logins: () => logins };
 }
 
 describe("ShopwareApiHelpers session bootstrap", () => {
@@ -84,6 +92,40 @@ describe("ShopwareApiHelpers session bootstrap", () => {
 
         expect(invoke).toHaveBeenCalledTimes(1);
         expect(sentAuthorization()).toBe("Bearer fresh-token");
+    });
+
+    test("parallel requests near expiry share one renewal", async () => {
+        const { client, logins } = createSessionClient({
+            accessToken: "expiring-token",
+            expirationTime: Date.now() + 5_000,
+        });
+        const api = new ShopwareApiHelpers(client, BASE_URL);
+
+        await Promise.all([api.get("a"), api.get("b"), api.get("c")]);
+
+        expect(logins()).toBe(1);
+    });
+
+    test("retries once with a new token when Shopware rejects the token", async () => {
+        const { client, logins } = createSessionClient({
+            accessToken: "valid-token",
+            expirationTime: Date.now() + ONE_HOUR_MS,
+        });
+        fetchMock = mock(async (_url: string, init?: RequestInit) => {
+            const headers = (init?.headers ?? {}) as Record<string, string>;
+            if (headers.Authorization === "Bearer valid-token") {
+                return Response.json({ errors: [{ status: "401" }] }, { status: 401 });
+            }
+            return Response.json({ ok: true });
+        });
+        globalThis.fetch = fetchMock as unknown as typeof fetch;
+        const api = new ShopwareApiHelpers(client, BASE_URL);
+
+        const result = await api.post("_action/sync", { op: {} });
+
+        expect(result).toEqual({ ok: true });
+        expect(logins()).toBe(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
     test("refreshes an already expired session", async () => {

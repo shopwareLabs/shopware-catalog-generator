@@ -100,6 +100,10 @@ describe("BlueprintGenerator", () => {
                 // Image count should be 1, 2, or 3
                 expect([1, 2, 3]).toContain(meta.imageCount);
                 expect(meta.imageDescriptions.length).toBe(meta.imageCount);
+                // The front view is the cover; the other views are unique
+                expect(meta.imageDescriptions[0]?.view).toBe("front");
+                const views = meta.imageDescriptions.map((d) => d.view);
+                expect(new Set(views).size).toBe(views.length);
 
                 // Review count should be valid
                 expect([0, 1, 2, 3, 5, 8, 10]).toContain(meta.reviewCount);

@@ -10,6 +10,10 @@
  * Each colour variant also gets its own colour family instead of all families of the
  * parent, so the "Color family" filter matches the variant that has the colour.
  *
+ * Products that share the images of a source product (`metadata.imageSourceId`, made by
+ * `blueprint scale`) use the source's colour images: each colour image is uploaded once, and
+ * the galleries are set per variant of every copy.
+ *
  * All IDs are deterministic, so re-runs upsert the same rows and skip uploaded files.
  */
 
@@ -26,6 +30,7 @@ import {
     type VariantImageTask,
     variantImageView,
 } from "../blueprint/hydrators/variant-images.js";
+import { catalogProductIds } from "../blueprint/scale.js";
 import {
     COLOR_FAMILY_GROUP_ID,
     colorFamilyOptionId,
@@ -39,6 +44,7 @@ import {
     logger,
 } from "../utils/index.js";
 import { uploadImageWithRetry, viewFromFileName } from "./image-utils.js";
+import { errorMessage, syncInChunks } from "./processor-utils.js";
 
 /** Parallel uploads (same as the image processor's per-product limit) */
 const UPLOAD_CONCURRENCY = 5;
@@ -82,6 +88,7 @@ class VariantImageProcessorImpl implements PostProcessor {
     readonly name = "variant-images";
     readonly description = "Upload recoloured images and set them on each colour variant";
     readonly dependsOn = ["variants", "images"];
+    readonly perProduct = true;
 
     async process(context: PostProcessorContext): Promise<PostProcessorResult> {
         const startTime = Date.now();
@@ -95,9 +102,8 @@ class VariantImageProcessorImpl implements PostProcessor {
         });
 
         const tasks = this.collectCachedTasks(context);
-        const products = context.blueprint.products.filter((p) =>
-            tasks.some((t) => t.productId === p.id)
-        );
+        const withTasks = new Set(tasks.map((t) => t.productId));
+        const products = context.blueprint.products.filter((p) => withTasks.has(imageOwnerId(p)));
         if (tasks.length === 0) {
             logger.info(
                 `    No cached colour images (run blueprint hydrate --only=variant-images)`,
@@ -111,7 +117,7 @@ class VariantImageProcessorImpl implements PostProcessor {
         });
         if (context.options.dryRun) {
             for (const product of products) {
-                const count = tasks.filter((t) => t.productId === product.id).length;
+                const count = tasks.filter((t) => t.productId === imageOwnerId(product)).length;
                 logger.info(`    [DRY RUN] ${product.name}: ${count} colour images`, {
                     cli: true,
                 });
@@ -135,16 +141,14 @@ class VariantImageProcessorImpl implements PostProcessor {
         );
         const parentById = new Map(parents.map((p) => [p.id, p]));
 
-        let processed = 0;
-        for (const product of products) {
+        const plans = products.flatMap((product) => {
             const parent = parentById.get(product.id);
-            if (!parent) {
-                errors.push(`${product.name}: product not found in Shopware`);
-                continue;
-            }
-            const linked = await this.linkVariants(context, product, parent, available, errors);
-            if (linked > 0) processed++;
-        }
+            if (parent) return [variantUpdatesOf(product, parent, available)];
+            errors.push(`${product.name}: product not found in Shopware`);
+            return [];
+        });
+        const processed = plans.filter((updates) => updates.length > 0).length;
+        await this.writeVariantUpdates(context, plans.flat(), errors);
 
         logger.info(`    ✓ Colour images set for ${processed} products`, { cli: true });
         return result(processed, products.length - processed);
@@ -160,7 +164,8 @@ class VariantImageProcessorImpl implements PostProcessor {
             durationMs: Date.now() - startTime,
         });
 
-        const productIds = context.blueprint.products.map((p) => p.id);
+        // Every parent of the catalog, also the slices of a scaled one
+        const productIds = catalogProductIds(context.blueprint);
         const mediaIds = collectVariantImageTasks(context.blueprint, "all").map((t) =>
             variantImageMediaId(t.productId, t.view)
         );
@@ -237,18 +242,19 @@ class VariantImageProcessorImpl implements PostProcessor {
         );
         const withFile = new Set(existing.filter((m) => m.fileName).map((m) => m.id));
 
-        await context.api.syncEntities({
-            variantImageMedia: {
-                entity: "media",
-                action: "upsert",
-                payload: tasks.map((task) => ({
-                    id: variantImageMediaId(task.productId, task.view),
-                    private: false,
-                    ...(mediaFolderId && { mediaFolderId }),
-                    ...variantMediaTexts(task.productName, task.sourceView, task.color.name),
-                })),
-            },
-        });
+        const media = await syncInChunks(
+            context,
+            "variantImageMedia",
+            "media",
+            "upsert",
+            tasks.map((task) => ({
+                id: variantImageMediaId(task.productId, task.view),
+                private: false,
+                ...(mediaFolderId && { mediaFolderId }),
+                ...variantMediaTexts(task.productName, task.sourceView, task.color.name),
+            }))
+        );
+        errors.push(...media.errors);
 
         const pending = tasks.filter(
             (t) => !withFile.has(variantImageMediaId(t.productId, t.view))
@@ -301,46 +307,54 @@ class VariantImageProcessorImpl implements PostProcessor {
         }
     }
 
-    /** Set gallery, cover and colour family of every colour variant of one product */
-    private async linkVariants(
+    /**
+     * Write gallery rows first (the cover points at them), then cover and colour family of
+     * every colour variant, both in chunks of SYNC_CHUNK_SIZE rows.
+     */
+    private async writeVariantUpdates(
         context: PostProcessorContext,
-        product: BlueprintProduct,
-        parent: ParentProductRow,
-        available: Set<string>,
+        updates: VariantUpdate[],
         errors: string[]
-    ): Promise<number> {
-        const slots = gallerySlots(product, parent);
-        const updates = (parent.children ?? []).flatMap((child) => {
-            const color = colorOfVariant(product, child.options ?? []);
-            if (!color) return [];
-            const update = buildVariantUpdate(product.id, child.id, color, slots, available);
-            if (!update) return [];
-            const properties = variantProperties(parent, color);
-            return [
-                { ...update, product: { ...update.product, ...(properties && { properties }) } },
-            ];
-        });
-        if (updates.length === 0) return 0;
-
-        try {
-            await context.api.syncEntities({
-                variantProductMedia: {
-                    entity: "product_media",
-                    action: "upsert",
-                    payload: updates.flatMap((u) => u.productMedia),
-                },
-                variantCovers: {
-                    entity: "product",
-                    action: "upsert",
-                    payload: updates.map((u) => u.product),
-                },
-            });
-            return updates.length;
-        } catch (error) {
-            errors.push(`${product.name}: ${errorMessage(error)}`);
-            return 0;
-        }
+    ): Promise<void> {
+        if (updates.length === 0) return;
+        const productMedia = await syncInChunks(
+            context,
+            "variantProductMedia",
+            "product_media",
+            "upsert",
+            updates.flatMap((u) => u.productMedia)
+        );
+        const covers = await syncInChunks(
+            context,
+            "variantCovers",
+            "product",
+            "upsert",
+            updates.map((u) => u.product)
+        );
+        errors.push(...productMedia.errors, ...covers.errors);
     }
+}
+
+/** Product whose cached colour images a product uses (its image source, else itself) */
+function imageOwnerId(product: BlueprintProduct): string {
+    return product.metadata.imageSourceId ?? product.id;
+}
+
+/** Gallery, cover and colour family of every colour variant of one product */
+function variantUpdatesOf(
+    product: BlueprintProduct,
+    parent: ParentProductRow,
+    available: Set<string>
+): VariantUpdate[] {
+    const slots = gallerySlots(product, parent);
+    return (parent.children ?? []).flatMap((child) => {
+        const color = colorOfVariant(product, child.options ?? []);
+        if (!color) return [];
+        const update = buildVariantUpdate(imageOwnerId(product), child.id, color, slots, available);
+        if (!update) return [];
+        const properties = variantProperties(parent, color);
+        return [{ ...update, product: { ...update.product, ...(properties && { properties }) } }];
+    });
 }
 
 /** Gallery positions of the parent; falls back to the blueprint views without parent images */
@@ -411,10 +425,6 @@ function variantProperties(
         ...properties.filter((p) => p.groupId !== COLOR_FAMILY_GROUP_ID).map((p) => ({ id: p.id })),
         { id: familyOptionId },
     ];
-}
-
-function errorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }
 
 export const VariantImageProcessor = new VariantImageProcessorImpl();

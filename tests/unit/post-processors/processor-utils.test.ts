@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
     isTransientShopwareSyncError,
+    syncInChunks,
     syncWithRetry,
 } from "../../../src/post-processors/processor-utils.js";
 import { createTestContext } from "../../helpers/post-processor-context.js";
@@ -67,5 +68,51 @@ describe("syncWithRetry", () => {
 
         expect(result).toEqual({ ok: false, status: 500, errorText: "Validation failed" });
         expect(calls()).toBe(1);
+    });
+});
+
+describe("syncInChunks", () => {
+    const rows = (count: number) => Array.from({ length: count }, (_, i) => ({ id: `r${i}` }));
+
+    test("writes rows in chunks of the given size", async () => {
+        const { context, mockApi } = createTestContext();
+
+        const result = await syncInChunks(
+            context,
+            "createRows",
+            "product_review",
+            "upsert",
+            rows(5),
+            2
+        );
+
+        expect(result).toEqual({ written: 5, errors: [], failedRows: [] });
+        const sizes = mockApi.getCallsByEndpoint("_action/sync").map((call) => {
+            const body = call.body as { createRows: { entity: string; payload: unknown[] } };
+            expect(body.createRows.entity).toBe("product_review");
+            return body.createRows.payload.length;
+        });
+        expect(sizes).toEqual([2, 2, 1]);
+    });
+
+    test("sends nothing for no rows", async () => {
+        const { context, mockApi } = createTestContext();
+
+        const result = await syncInChunks(context, "createRows", "product_review", "upsert", []);
+
+        expect(result).toEqual({ written: 0, errors: [], failedRows: [] });
+        expect(mockApi.getCallsByEndpoint("_action/sync")).toEqual([]);
+    });
+
+    test("reports a failed chunk and still writes the others", async () => {
+        const { context } = contextFailingWith(["", "Validation failed"]);
+
+        const result = await syncInChunks(context, "createRows", "product", "upsert", rows(5), 2);
+
+        expect(result.written).toBe(3);
+        expect(result.errors).toEqual([
+            "createRows failed (rows 3-4 of 5): 500 - Validation failed",
+        ]);
+        expect(result.failedRows).toEqual([{ id: "r2" }, { id: "r3" }]);
     });
 });

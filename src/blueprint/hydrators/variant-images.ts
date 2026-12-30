@@ -107,18 +107,27 @@ export function hashImage(base64: string): string {
     return createHash("sha256").update(base64).digest("hex").slice(0, 16);
 }
 
+/** Products with their own images (not sharing the images of another product) */
+function ownImageProducts(blueprint: Pick<HydratedBlueprint, "products">): BlueprintProduct[] {
+    return blueprint.products.filter((product) => !product.metadata.imageSourceId);
+}
+
 /** Parent views of a product that get colour copies */
 function productViews(product: BlueprintProduct, views: VariantImageViews): string[] {
     const all = (product.metadata.imageDescriptions ?? []).map((d) => d.view);
     return views === "cover" ? all.slice(0, 1) : all;
 }
 
-/** All colour images a hydrated blueprint needs (every colour except the default one) */
+/**
+ * All colour images a hydrated blueprint needs (every colour except the default one).
+ * Products with an image source (`blueprint scale` copies) are left out: they use the colour
+ * images of their source product.
+ */
 export function collectVariantImageTasks(
     blueprint: Pick<HydratedBlueprint, "products">,
     views: VariantImageViews
 ): VariantImageTask[] {
-    return blueprint.products.flatMap((product) => {
+    return ownImageProducts(blueprint).flatMap((product) => {
         const colors = product.metadata.variantColors?.slice(1) ?? [];
         return productViews(product, views).flatMap((sourceView) =>
             colors.map((color) => ({
@@ -141,7 +150,7 @@ export function countVariantImages(
     settings: VariantSettings,
     views: VariantImageViews
 ): number {
-    return blueprint.products.reduce((acc, product) => {
+    return ownImageProducts(blueprint).reduce((acc, product) => {
         const colors = product.metadata.variantColors
             ? product.metadata.variantColors.length - 1
             : product.metadata.isVariant && !product.metadata.variantConfigs

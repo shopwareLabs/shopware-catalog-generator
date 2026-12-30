@@ -183,6 +183,44 @@ const hydrator = new DataHydrator();
 // Has methods from all above classes
 ```
 
+### Indexing after an import (indexing.ts)
+
+`reindexShop(api)` reads the indexer names from `GET _action/cache_info` (registry order) and
+runs them with `POST _action/indexing/{name}` `{ offset }` until `finish: true`. Send back the
+inner `response.offset.offset`: the controller wraps the posted value in `['offset' => value]`,
+and the whole object makes the indexer repeat its first batch forever. `runProcessors()` calls
+it after processor syncs sent `indexing-behavior: disable-indexing`
+(`api.setSyncIndexing(DISABLE_INDEXING)`, only `_action/sync` requests get the header).
+Measured on 6.6 with 30k products: 254 s, product.indexer 226 s of it.
+
+An iterate call that loses its connection (ECONNRESET, ECONNREFUSED) is sent again with the
+same offset for about a minute (2+4+8+16+32 s), which only repeats one batch. A restarted proxy
+(sw-dev recreates its Caddy container whenever a lane starts) otherwise ended a 100k reindex
+after 17 minutes. Long indexers log a line every `INDEXING_PROGRESS_EVERY` (1,000) batches.
+
+**Skipped and failing indexers:** `SKIPPED_INDEXERS` leaves out `media.indexer`. It only rebuilds
+`media.thumbnails_ro` from thumbnail rows, which the generator never writes, and Shopware's
+`ThumbnailService` calls it itself after creating thumbnails. Its cache invalidation loads every
+product that uses a media, which exceeded 512 MB PHP memory at 1.49M product rows with shared
+images. To repair thumbnails by hand: `bin/console dal:refresh:index --only=media.indexer`. A
+failing indexer does not stop the later ones; `reindexShop()` throws at the end with every failed
+name. A lost connection (after its retries) stops the run at once.
+
+**Parallel ranges:** the indexers in `RANGED_INDEXERS` (`product.indexer`) iterate with
+LastIdQuery on `auto_increment` (50 rows per batch, the offset is the last `auto_increment`
+done), so a loop can start at any number. `runIndexerInRanges()` splits the rows into
+`PRODUCT_INDEX_RANGES` (4) ranges of equal row count and runs them in parallel: an exact count
+(admin search, `total-count-mode` 1), then `product.autoIncrement` of row k*total/4 for k = 1..3
+(sort ASC, `limit` 1, `page` k*total/4; `Field` makes every field `ApiAware` for the admin API).
+Equal parts of the `autoIncrement` span are uneven after deletes (lane 66: one range had 108k
+rows, the others 450-465k). Range k starts after its start offset (the first at 0) and stops
+when the returned offset reaches the next range's start; the last runs until `finish: true`.
+Each finished range logs its batches and seconds. Below `MIN_ROWS_FOR_RANGES` (2,000 rows) it
+uses one loop. When the count or a boundary is unusable it warns and splits the span
+`[min-1, max]` equally, and uses one loop when that is unknown too. A failing range stops the
+others before their next call and fails the reindex. Measured on 6.6 with 750k product rows:
+one loop 142 products/s, 4 ranges 461/s, no deadlocks.
+
 ### Storefront domain checks (storefront-check.ts)
 
 Pure functions used by the E2E verifier to confirm every SalesChannel domain answers with HTTP 200.
