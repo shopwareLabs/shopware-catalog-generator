@@ -143,7 +143,7 @@ export function scaleCatalog(seed: HydratedBlueprint, options: ScaleCatalogOptio
             scale,
         },
         copies,
-        productIds: new Map(seedProducts.map((p) => [p.id, scaledProductId(name, p.id, 0)])),
+        productIds: new Map(firstSeeds.map((p) => [p.id, scaledProductId(name, p.id, 0)])),
         categoryIds: new Map(
             flattenCategories(seed.categories).map((c) => [c.id, scaledCategoryId(name, c.id, 0)])
         ),

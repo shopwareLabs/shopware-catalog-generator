@@ -142,6 +142,21 @@ describe("scaleBlueprint", () => {
         expect(fs.existsSync(path.join(dir, "translations"))).toBe(false);
     });
 
+    test("copies only the images of products in a catalog smaller than the seed", async () => {
+        seedStore();
+        await scaleBlueprint(
+            TARGET,
+            { seed: SEED, products: 1 },
+            { cache, useTemplate: noTemplate }
+        );
+
+        const productDir = path.join(cache.getSalesChannelDir(TARGET), "images", "product_media");
+        const p1 = scaledProductId(TARGET, "p1", 0);
+        const files = fs.readdirSync(productDir);
+        expect(files).toHaveLength(3);
+        expect(files.every((file) => file.startsWith(`${p1}-`))).toBe(true);
+    });
+
     test("refuses an existing hydrated blueprint without force", async () => {
         seedStore();
         cache.saveHydratedBlueprint(TARGET, seedBlueprint());
