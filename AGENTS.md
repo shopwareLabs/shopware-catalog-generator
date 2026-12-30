@@ -1360,6 +1360,7 @@ spread. IDs are deterministic. Only the first copy has images; the other copies
 share them (`metadata.imageSourceId`), so the cache and Shopware media stay at seed size.
 Later copies keep their seed's reviews only in a seeded long tail (`COPY_REVIEW_SHARE`, 10%).
 The `images` processor links the shared media in bulk. See `src/blueprint/scale.ts`.
+User guide with shop settings, timings and limits: [docs/load-test.md](docs/load-test.md).
 
 The cache holds only copy 0 and a recipe (`blueprint.scale`: total, slice size, seed product
 IDs), so it stays at seed size for any product count. `generate` and `process` build the

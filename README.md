@@ -154,6 +154,18 @@ Every SalesChannel gets an English domain plus one per extra locale (German by d
 - A domain is skipped with a warning when its language or snippet set is not installed
   (**Settings → Shop → Languages**). The scheme (http/https) follows `SW_ENV_URL`.
 
+## Load tests
+
+Copy a finished store or template to as many products as you need, without AI and without cost:
+
+```bash
+bun run blueprint scale --name=loadtest --seed=electronics --products=10000
+bun run generate --name=loadtest
+```
+
+Tested with up to 500,000 products (about 1.5 million including variants). Shop settings, resuming
+a crashed run, timings and limits: **[docs/load-test.md](docs/load-test.md)**.
+
 ## Cleanup and cache
 
 ```bash

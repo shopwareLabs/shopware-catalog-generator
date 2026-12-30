@@ -194,6 +194,8 @@ bun run blueprint fix --name=music
 
 ### Blueprint Scale
 
+User guide with shop settings, timings and limits: [docs/load-test.md](../../docs/load-test.md).
+
 Build a large catalog for load tests from a hydrated seed store. No AI calls.
 
 ```bash
