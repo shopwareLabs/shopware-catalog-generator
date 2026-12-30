@@ -1,3 +1,4 @@
+import { ApiClientError } from "@shopware/api-client";
 import { createHash } from "crypto";
 
 import type { UnitDefinition } from "../fixtures/index.js";
@@ -92,6 +93,27 @@ function isNonEmptyId(id: string | undefined): id is string {
     return Boolean(id);
 }
 
+/** Property group row of the sync payload: every group and option has an ID */
+type PropertyGroupPayload = Omit<PropertyGroup, "options"> & {
+    id: string;
+    options: Array<{ id: string; name: string; colorHexCode: string | undefined }>;
+};
+
+/** Whether Shopware has the group settings, options and colours of a sync payload */
+function isGroupSaved(
+    wanted: PropertyGroupPayload,
+    saved: Schemas["PropertyGroup"] | undefined
+): boolean {
+    if (!saved || saved.displayType !== wanted.displayType) return false;
+    if (wanted.filterable !== undefined && saved.filterable !== wanted.filterable) return false;
+    const hexById = new Map((saved.options ?? []).map((o) => [o.id, o.colorHexCode ?? ""]));
+    return wanted.options.every((option) => {
+        const hex = hexById.get(option.id);
+        if (hex === undefined) return false;
+        return !option.colorHexCode || hex.toLowerCase() === option.colorHexCode.toLowerCase();
+    });
+}
+
 /** Validated, subdomain-safe SalesChannel name (throws on invalid input) */
 function sanitizeSalesChannelName(name: string): string {
     const validation = validateSubdomainName(name);
@@ -172,6 +194,18 @@ const PRODUCT_SYNC_CONCURRENCY = 4;
 export function logUploadProgress(done: number, total: number): void {
     if (done === total || done % UPLOAD_PROGRESS_EVERY !== 0) return;
     logger.info(`  Uploaded ${done} of ${total} products...`, { cli: true });
+}
+
+/** Inherit the parent folder's configuration, or get an own default one without a parent */
+function folderConfiguration(parent: Schemas["MediaFolder"] | undefined): Record<string, unknown> {
+    if (!parent) {
+        return { useParentConfiguration: false, configuration: { createThumbnails: true } };
+    }
+    return {
+        parentId: parent.id,
+        useParentConfiguration: true,
+        configurationId: parent.configurationId,
+    };
 }
 
 export class ShopwareHydrator extends ShopwareClient {
@@ -395,13 +429,35 @@ export class ShopwareHydrator extends ShopwareClient {
                 data: { reusedExisting: existingGroups.size },
             });
         } catch (error) {
-            logger.apiError("_action/sync (property_groups)", 400, {
-                request: propertyGroupsPayload,
-                response: error,
-            });
+            await this.assertPropertyGroupsSaved(propertyGroupsPayload, error);
         }
 
         return propertyGroupsPayload;
+    }
+
+    /**
+     * Rethrow a property group sync error unless Shopware saved the data anyway. Shopware 6.5
+     * and 6.6 can answer 500 after the write: clearing the cache of every product with a
+     * changed option exceeds the memory limit of large shops.
+     */
+    private async assertPropertyGroupsSaved(
+        payload: PropertyGroupPayload[],
+        error: unknown
+    ): Promise<void> {
+        const status = error instanceof ApiClientError ? error.status : 0;
+        logger.apiError("_action/sync (property_groups)", status, {
+            request: payload,
+            response: error,
+        });
+
+        const saved = await this.searchAllPropertyGroups().catch(() => []);
+        const savedById = new Map(saved.map((group) => [group.id, group]));
+        const missing = payload.filter((group) => !isGroupSaved(group, savedById.get(group.id)));
+        if (missing.length > 0) {
+            const names = missing.map((group) => group.name).join(", ");
+            throw new Error(`Property groups could not be saved: ${names}`, { cause: error });
+        }
+        logger.warn("  Shopware reported an error, but saved the property groups", { cli: true });
     }
 
     /** Cached "Always valid" rule ID for graduated pricing */
@@ -1393,59 +1449,31 @@ export class ShopwareHydrator extends ShopwareClient {
     // =========================================================================
 
     /**
-     * Get or create a media folder by name
+     * Get or create a media folder by name, as a child of the product media folder: it inherits
+     * that folder's configuration, so its images get thumbnails. A folder whose configuration
+     * does not exist (created by older generator versions) is repaired.
      */
     async getOrCreateMediaFolder(folderName: string): Promise<string | null> {
         if (!this.isAuthenticated()) return null;
 
         try {
-            // Search for existing folder
-            const { data: folderSearchData } = await this.getClient().invoke(
-                "searchMediaFolder post /search/media-folder",
-                {
-                    body: {
-                        filter: [{ type: "equals", field: "name", value: folderName }],
-                        limit: 1,
-                    },
-                }
-            );
-            const folderResult = folderSearchData as SearchResult<Schemas["MediaFolder"]>;
+            const existing = await this.findMediaFolder(folderName);
+            if (existing?.configuration) return existing.id;
 
-            if (folderResult.data?.[0]) {
-                return folderResult.data[0].id;
-            }
-
-            // Get default configuration to use for the folder
-            const { data: configSearchData } = await this.getClient().invoke(
-                "searchMediaDefaultFolder post /search/media-default-folder",
-                {
-                    body: {
-                        filter: [{ type: "equals", field: "entity", value: "product" }],
-                        limit: 1,
-                    },
-                }
-            );
-            const configResult = configSearchData as SearchResult<Schemas["MediaDefaultFolder"]>;
-            const defaultConfigs = configResult.data ?? [];
-
-            // Create new folder
-            const folderId = generateUUID();
+            const parent = await this.findProductMediaFolder();
+            const folderId = existing?.id ?? generateUUID();
             await this.sync([
                 {
                     entity: "media_folder",
                     action: "upsert",
-                    payload: [
-                        {
-                            id: folderId,
-                            name: folderName,
-                            useParentConfiguration: true,
-                            ...(defaultConfigs[0] && {
-                                configurationId: defaultConfigs[0].id,
-                            }),
-                        },
-                    ],
+                    payload: [{ id: folderId, name: folderName, ...folderConfiguration(parent) }],
                 },
             ]);
+            if (existing) {
+                logger.info(`✓ Repaired the configuration of media folder "${folderName}"`, {
+                    cli: true,
+                });
+            }
 
             return folderId;
         } catch (error) {
@@ -1454,6 +1482,35 @@ export class ShopwareHydrator extends ShopwareClient {
             );
             return null;
         }
+    }
+
+    private async findMediaFolder(name: string): Promise<Schemas["MediaFolder"] | undefined> {
+        const { data } = await this.getClient().invoke(
+            "searchMediaFolder post /search/media-folder",
+            {
+                body: {
+                    filter: [{ type: "equals", field: "name", value: name }],
+                    associations: { configuration: {} },
+                    limit: 1,
+                },
+            }
+        );
+        return (data as SearchResult<Schemas["MediaFolder"]>).data?.[0];
+    }
+
+    /** The default folder of product media, undefined when the shop has none */
+    private async findProductMediaFolder(): Promise<Schemas["MediaFolder"] | undefined> {
+        const { data } = await this.getClient().invoke(
+            "searchMediaDefaultFolder post /search/media-default-folder",
+            {
+                body: {
+                    filter: [{ type: "equals", field: "entity", value: "product" }],
+                    associations: { folder: {} },
+                    limit: 1,
+                },
+            }
+        );
+        return (data as SearchResult<Schemas["MediaDefaultFolder"]>).data?.[0]?.folder;
     }
 
     /**

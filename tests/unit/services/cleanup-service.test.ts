@@ -11,13 +11,18 @@ import type {
 
 import { catalogProductIds, scaleCatalog } from "../../../src/blueprint/scale.js";
 import { DataCache } from "../../../src/cache.js";
+import { cachedBannerMediaId } from "../../../src/post-processors/category-image-processor.js";
 import { registry } from "../../../src/post-processors/index.js";
 import {
     cleanupGlobal,
     cleanupSalesChannelData,
     resolveCleanupProcessors,
 } from "../../../src/services/cleanup-service.js";
-import { createTestBlueprint, createTestProduct } from "../../helpers/blueprint-factory.js";
+import {
+    createTestBlueprint,
+    createTestCategory,
+    createTestProduct,
+} from "../../helpers/blueprint-factory.js";
 
 interface FakeShopware extends CleanupShopware {
     calls: string[];
@@ -34,7 +39,7 @@ function fakeShopware(overrides: Partial<CleanupShopware> = {}): FakeShopware {
             return processors.map((name) => ({ name, deleted: 2, errors: [], durationMs: 0 }));
         },
         cleanupCore: async (_name, options: CoreCleanupOptions) => {
-            calls.push(`core:${options.deleteSalesChannel}:${options.deletePropertyGroups}`);
+            calls.push(`core:${options.deleteSalesChannel}:${options.propertyGroupIds.join("+")}`);
             return {
                 products: 5,
                 categories: 3,
@@ -47,6 +52,22 @@ function fakeShopware(overrides: Partial<CleanupShopware> = {}): FakeShopware {
         deleteProductsByIds: async (ids) => {
             calls.push(`products-by-id:${ids.join(",")}`);
             return ids.length;
+        },
+        findStorePropertyGroupIds: async (name) => {
+            calls.push(`find-groups:${name}`);
+            return ["group-1"];
+        },
+        findStoreMediaIds: async (name) => {
+            calls.push(`find-media:${name}`);
+            return ["media-1", "media-2"];
+        },
+        deleteStoreLeftovers: async (name) => {
+            calls.push(`leftovers:${name}`);
+            return 3;
+        },
+        deleteUnusedMedia: async (ids) => {
+            calls.push(`media:${ids.join(",")}`);
+            return { deleted: ids.length, kept: 0 };
         },
         deleteUnusedPropertyGroups: async (dryRun) => {
             calls.push(`unused-props:${dryRun}`);
@@ -95,7 +116,12 @@ describe("cleanup-service", () => {
     test("core cleanup deletes products and categories, not processor entities", async () => {
         const lines = await cleanupSalesChannelData(BASE, deps);
 
-        expect(shopware.calls).toEqual(["products-by-id:", "core:false:false"]);
+        expect(shopware.calls).toEqual([
+            "find-media:garden",
+            "products-by-id:",
+            "core:false:",
+            "media:media-1,media-2",
+        ]);
         expect(lines).toContain("Products deleted: 5");
         expect(lines.some((l) => l.startsWith("Note: Processor entities"))).toBe(true);
         expect(errors(lines)).toEqual([]);
@@ -112,7 +138,12 @@ describe("cleanup-service", () => {
 
         const lines = await cleanupSalesChannelData(BASE, deps);
 
-        expect(shopware.calls).toEqual(["products-by-id:p-1,p-2", "core:false:false"]);
+        expect(shopware.calls).toEqual([
+            "find-media:garden",
+            "products-by-id:p-1,p-2",
+            "core:false:",
+            "media:media-1,media-2",
+        ]);
         expect(lines).toContain("Products deleted by blueprint ID: 2");
         expect(errors(lines)).toEqual([]);
     });
@@ -127,7 +158,9 @@ describe("cleanup-service", () => {
 
         await cleanupSalesChannelData(BASE, deps);
 
-        expect(shopware.calls[0]).toBe(`products-by-id:${catalogProductIds(blueprint).join(",")}`);
+        expect(shopware.calls).toContain(
+            `products-by-id:${catalogProductIds(blueprint).join(",")}`
+        );
         expect(catalogProductIds(blueprint)).toHaveLength(5);
     });
 
@@ -154,9 +187,11 @@ describe("cleanup-service", () => {
         await cleanupSalesChannelData({ ...BASE, full: true }, deps);
 
         expect(shopware.calls).toEqual([
+            "find-media:garden",
             `processors:sc-garden:${registry.getNames().join(",")}:false`,
             "products-by-id:",
-            "core:false:false",
+            "core:false:",
+            "media:media-1,media-2",
         ]);
     });
 
@@ -194,6 +229,24 @@ describe("cleanup-service", () => {
         expect(shopware.calls).toEqual([]);
     });
 
+    test.each([false, true])(
+        "full cleanup of a deleted store is a note, not an error (dry run: %p)",
+        async (dryRun) => {
+            const lines = await cleanupSalesChannelData(
+                { ...BASE, salesChannel: "gone", full: true, dryRun },
+                deps
+            );
+
+            expect(errors(lines)).toEqual([]);
+            expect(lines).toContain(
+                'Note: SalesChannel "gone" not found in Shopware. ' +
+                    "Processor cleanups skipped, cleaning up its leftovers."
+            );
+            expect(shopware.calls.some((call) => call.startsWith("processors:"))).toBe(false);
+            expect(shopware.calls.includes("leftovers:gone")).toBe(!dryRun);
+        }
+    );
+
     test("processor and core errors become Error lines (non-zero CLI exit)", async () => {
         shopware = fakeShopware({
             cleanupProcessors: async () => [
@@ -210,6 +263,91 @@ describe("cleanup-service", () => {
             "Error: Processor cleanup errors: reviews: boom",
             "Error: Core cleanup failed: core down",
         ]);
+    });
+
+    test("looks up property groups and images before anything is deleted", async () => {
+        const lines = await cleanupSalesChannelData(
+            { ...BASE, full: true, deleteSalesChannel: true, deleteProps: true },
+            deps
+        );
+
+        expect(shopware.calls).toEqual([
+            "find-groups:garden",
+            "find-media:garden",
+            `processors:sc-garden:${registry.getNames().join(",")}:false`,
+            "products-by-id:",
+            "core:true:group-1",
+            "media:media-1,media-2",
+        ]);
+        expect(lines).toContain("Page, banner and theme images deleted: 2");
+    });
+
+    test("deletes nothing when the lookup fails", async () => {
+        shopware = fakeShopware({
+            findStoreMediaIds: async () => {
+                throw new Error("search down");
+            },
+        });
+
+        const lines = await cleanupSalesChannelData({ ...BASE, full: true }, deps);
+
+        expect(shopware.calls).toEqual([]);
+        expect(errors(lines)).toEqual(["Error: Nothing deleted, store check failed: search down"]);
+    });
+
+    test("deletes leftover pages and themes only when the store is already gone", async () => {
+        await cleanupSalesChannelData(BASE, deps);
+        expect(shopware.calls).not.toContain("leftovers:garden");
+
+        const lines = await cleanupSalesChannelData({ ...BASE, salesChannel: "gone" }, deps);
+        expect(lines).toContain("Leftover pages and themes deleted: 3");
+        const leftovers = shopware.calls.indexOf("leftovers:gone");
+        expect(leftovers).toBeGreaterThan(-1);
+        expect(shopware.calls.lastIndexOf("media:media-1,media-2")).toBeGreaterThan(leftovers);
+    });
+
+    test("reports images that are still shown and a failed image cleanup", async () => {
+        shopware = fakeShopware({ deleteUnusedMedia: async () => ({ deleted: 1, kept: 3 }) });
+        const kept = await cleanupSalesChannelData(BASE, deps);
+        expect(kept).toContain("Images kept, still shown somewhere: 3");
+
+        shopware = fakeShopware({
+            deleteUnusedMedia: async () => {
+                throw new Error("media down");
+            },
+        });
+        const failed = await cleanupSalesChannelData(BASE, deps);
+        expect(errors(failed)).toEqual(["Error: Image cleanup failed: media down"]);
+    });
+
+    test("looks for page and theme files by name and for the cached banners by ID", async () => {
+        const child = createTestCategory({ id: "cat-child" });
+        const parent = createTestCategory({ id: "cat-parent", children: [child] });
+        cache.saveHydratedBlueprint("garden", createTestBlueprint({ categories: [parent] }));
+        cache.images.saveImageWithView(
+            "garden",
+            "cat-child",
+            "banner",
+            Buffer.from("banner").toString("base64"),
+            "prompt",
+            "model",
+            "category_media"
+        );
+        const queries: Array<{ fileNames: string[]; mediaIds: string[] }> = [];
+        shopware = fakeShopware({
+            findStoreMediaIds: async (_name, query) => {
+                queries.push(query);
+                return [];
+            },
+        });
+
+        await cleanupSalesChannelData(BASE, deps);
+
+        const bannerId = cachedBannerMediaId(cache.images, "garden", "cat-child");
+        expect(bannerId).toMatch(/^[0-9a-f]{32}$/);
+        expect(queries[0]?.mediaIds).toEqual([bannerId ?? ""]);
+        expect(queries[0]?.fileNames).toContain("cms-garden-home-hero");
+        expect(queries[0]?.fileNames).toContain("garden-logo");
     });
 
     const coreSection = (lines: string[]): string[] => {
@@ -277,6 +415,7 @@ describe("cleanup-service", () => {
             '  - Products in SalesChannel "garden"',
             "  - Products of its cached blueprint (also without the SalesChannel)",
             "  - Categories under its root category",
+            "  - Its page, banner and theme images that nothing else shows",
             "",
         ]);
 
@@ -284,7 +423,7 @@ describe("cleanup-service", () => {
             { ...BASE, dryRun: true, deleteProps: true, deleteSalesChannel: true },
             deps
         );
-        expect(all).toContain("  - All property groups");
+        expect(all).toContain("  - Property groups that only its products use");
         expect(all).toContain("  - The SalesChannel and its root category");
     });
 

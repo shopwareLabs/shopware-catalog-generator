@@ -87,6 +87,11 @@ This ensures generation works even if the default Storefront was renamed or if t
 page, sorted by ID, options sorted by position). A single page missed groups on shops with
 many of them, and an unmatched name then created a duplicate group.
 
+**Failed property group sync:** Shopware 6.5 and 6.6 can answer 500 although the data was written:
+clearing the cache of every product with a changed option exceeds the memory limit of large shops.
+After a failed sync the groups are read back. Saved groups only log a warning, anything else throws
+(`hydrateEnvWithPropertyGroups`, and `syncPropertyGroup` in the variant processor).
+
 ### ShopwareHydrator
 
 Create entities in Shopware:
@@ -135,6 +140,11 @@ Catalog fields added on top (all optional, old blueprints still upload):
 below them with `visible: false` (`hideEmptyCategories()` in `utils/category-tree.ts`), so they
 do not show up in the navigation. The number of hidden categories is logged.
 
+**Media folder "Property Images":** `getOrCreateMediaFolder()` creates it below the product media
+folder, so it inherits that configuration (thumbnail sizes). Older versions stored the ID of the
+`media_default_folder` row as `configurationId`, and Shopware made no thumbnails; such a folder is
+repaired on the next upload. Its existing images need `bin/console media:generate-thumbnails`.
+
 **Multi-domain SalesChannels**: `createSalesChannel()` creates the English domain plus one domain
 per extra locale (`DEFAULT_DOMAIN_LOCALES`, currently `de-DE`, plus the requested `locales`):
 
@@ -156,11 +166,24 @@ Delete entities (SalesChannel-centric):
 
 ```typescript
 const cleanup = new ShopwareCleanup();
-await cleanup.cleanupSalesChannel("furniture", {
-    deletePropertyGroups: true,
-    deleteSalesChannel: true,
-});
+// Before anything is deleted: the groups are found through the store's products
+const propertyGroupIds = await cleanup.findStorePropertyGroupIds("furniture");
+await cleanup.cleanupSalesChannel("furniture", { propertyGroupIds, deleteSalesChannel: true });
 ```
+
+Property groups are shared by all stores of a shop. `cleanupSalesChannel` only deletes the given
+groups that no product uses any more after the store's products are gone.
+
+**Page, banner and theme images (`store-media.ts`):** `findStoreMediaIds()` collects the store's
+files by file name (`cms-<store>-<key>`, `<store>-logo|favicon|share`), by banner media ID from the
+cache, and from its categories. `deleteUnusedMedia()` deletes those without any usage: 16 media
+associations plus the JSON fields that hold media IDs without a foreign key (`cms_slot.config`,
+`slotConfig` of categories, landing pages and products, theme settings). A new place that stores
+media IDs must be added there. A usage search without a result list throws, nothing is deleted.
+
+**Already deleted stores (`store-leftovers.ts`):** the processor cleanups need the SalesChannel.
+When it is gone, `deleteStoreLeftovers()` deletes landing pages and layouts named `... [<store>]`
+and the theme `<Store> Theme`, each only when nothing uses it.
 
 Note: Manufacturer cleanup is now handled by ManufacturerProcessor.
 
@@ -197,6 +220,16 @@ An iterate call that loses its connection (ECONNRESET, ECONNREFUSED) is sent aga
 same offset for about a minute (2+4+8+16+32 s), which only repeats one batch. A restarted proxy
 (sw-dev recreates its Caddy container whenever a lane starts) otherwise ended a 100k reindex
 after 17 minutes. Long indexers log a line every `INDEXING_PROGRESS_EVERY` (1,000) batches.
+
+**Order:** `product_stream.indexer` runs before `product.indexer`. The product indexer writes
+`product_stream_mapping` only for streams whose `api_filter` is built, and Shopware registers the
+two the other way round, so the streams of a first import would get no mappings. On 6.5
+`product.indexer` runs twice, because it maps streams before it builds the category tree.
+`reindex_in_lane` in `test-e2e.sh` does the same.
+
+**6.5:** its `cache_info` has no `indexers` field, so `listIndexers()` returns `FALLBACK_INDEXERS`
+(6.5's registry). The indexing route itself works the same and answers `finish: true` for an
+unknown name.
 
 **Skipped and failing indexers:** `SKIPPED_INDEXERS` leaves out `media.indexer`. It only rebuilds
 `media.thumbnails_ro` from thumbnail rows, which the generator never writes, and Shopware's

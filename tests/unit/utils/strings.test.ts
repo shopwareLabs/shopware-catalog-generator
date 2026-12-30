@@ -13,6 +13,7 @@ import {
     stripHtml,
     toFixtureUrlSlug,
     toStoreScopedName,
+    toStoreThemeName,
 } from "../../../src/utils/strings.js";
 
 describe("string utilities", () => {
@@ -223,6 +224,10 @@ describe("string utilities", () => {
             expect(hash).toHaveLength(5);
             expect(hash).toMatch(/^[0-9a-z]+$/);
         });
+    });
+
+    test("toStoreThemeName capitalizes the store name", () => {
+        expect(toStoreThemeName("music")).toBe("Music Theme");
     });
 
     describe("toStoreScopedName", () => {

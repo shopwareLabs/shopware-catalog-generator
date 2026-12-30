@@ -1,7 +1,7 @@
 import type { Schemas } from "./admin-client.js";
 import type { SearchResult } from "./api-types.js";
 
-import { isTransientShopwareSyncError, logger, sleep } from "../utils/index.js";
+import { ConcurrencyLimiter, isTransientShopwareSyncError, logger, sleep } from "../utils/index.js";
 import { ShopwareClient } from "./client.js";
 
 /** Media file checked by the orphaned product media cleanup */
@@ -9,7 +9,12 @@ interface OrphanCandidateMedia {
     id: string;
     fileName: string;
     mediaFolderId: string | null;
-    productMedia?: { id: string }[];
+}
+
+/** Product with the SalesChannels it is visible in */
+interface ProductWithVisibilities {
+    id: string;
+    visibilities?: Array<{ id: string; salesChannelId: string }>;
 }
 
 interface ProductWithPropertiesAndOptions {
@@ -46,6 +51,18 @@ const MEDIA_PREVIEW_LIMIT = 20;
 const DELETE_BATCH_SIZE = 250;
 const PROPERTY_GROUP_DELETE_BATCH = 50;
 const PROPERTY_OPTION_DELETE_BATCH = 100;
+/** Products read at once to find used options before the rest is checked option by option */
+const USED_OPTION_SAMPLE_SIZE = 500;
+/** Parallel "does any product use this option or group" searches */
+const USAGE_CHECK_CONCURRENCY = 4;
+/** Product fields that use a property option: property, variant option */
+const PROPERTY_OPTION_USAGE_FIELDS = ["properties.id", "options.id"];
+/** Product fields that use a property group: property, variant option, variants of a parent */
+const PROPERTY_GROUP_USAGE_FIELDS = [
+    "properties.groupId",
+    "options.groupId",
+    "configuratorSettings.option.groupId",
+];
 
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -58,10 +75,6 @@ function buildMediaFolderFilters(productMediaFolderId: string | null): Record<st
         return [noFolder];
     }
     return [{ type: "equals", field: "mediaFolderId", value: productMediaFolderId }, noFolder];
-}
-
-function isOrphanedMedia(media: OrphanCandidateMedia): boolean {
-    return !media.productMedia || media.productMedia.length === 0;
 }
 
 function describeMediaFolder(media: OrphanCandidateMedia): string {
@@ -80,20 +93,6 @@ function logOrphanedMediaPreview(orphanedMedia: OrphanCandidateMedia[]): void {
     if (orphanedMedia.length > MEDIA_PREVIEW_LIMIT) {
         logger.info(`  ... and ${orphanedMedia.length - MEDIA_PREVIEW_LIMIT} more`);
     }
-}
-
-/**
- * Add the IDs that are not in the set yet.
- * @returns Number of newly added IDs
- */
-function addNewIds(target: Set<string>, items: Array<{ id: string }> = []): number {
-    let added = 0;
-    for (const { id } of items) {
-        if (target.has(id)) continue;
-        target.add(id);
-        added++;
-    }
-    return added;
 }
 
 /** A group is unused when none of its options is used by a product (or it has no options) */
@@ -268,65 +267,6 @@ export class ShopwareCleanup extends ShopwareClient {
     }
 
     /**
-     * Delete ALL property groups (use with caution!)
-     * @returns Number of deleted property groups
-     */
-    async deleteAllPropertyGroups(): Promise<number> {
-        if (!this.isAuthenticated()) {
-            return 0;
-        }
-
-        const { data: groupData } = await this.getClient().invoke(
-            "searchPropertyGroup post /search/property-group",
-            { body: { limit: 500 } }
-        );
-        const groupResult = groupData as SearchResult<Schemas["PropertyGroup"]>;
-        const groups = groupResult.data ?? [];
-
-        if (groups.length === 0) {
-            logger.info("No property groups found.");
-            return 0;
-        }
-
-        logger.info(`Deleting ${groups.length} property groups...`);
-
-        const deletePayload = groups.map((g) => ({ id: g.id }));
-        await this.sync([
-            {
-                entity: "property_group",
-                action: "delete",
-                payload: deletePayload,
-            },
-        ]);
-
-        logger.info(`Deleted ${groups.length} property groups.`);
-        return groups.length;
-    }
-
-    /**
-     * Full cleanup: delete products, category, and optionally property groups
-     */
-    async cleanupCategory(
-        categoryName: string,
-        options: { deletePropertyGroups?: boolean } = {}
-    ): Promise<{ products: number; category: boolean; propertyGroups: number }> {
-        const result = { products: 0, category: false, propertyGroups: 0 };
-
-        // Delete products first (they reference the category)
-        result.products = await this.deleteProductsByCategory(categoryName);
-
-        // Delete the category
-        result.category = await this.deleteCategory(categoryName);
-
-        // Optionally delete property groups (they might be shared across categories)
-        if (options.deletePropertyGroups) {
-            result.propertyGroups = await this.deleteAllPropertyGroups();
-        }
-
-        return result;
-    }
-
-    /**
      * Delete orphaned product media - media that is not used by any product
      * @param dryRun - If true, only report what would be deleted without actually deleting
      * @returns Number of deleted (or would-be-deleted) media files
@@ -336,12 +276,7 @@ export class ShopwareCleanup extends ShopwareClient {
             return 0;
         }
 
-        const allMedia = await this.fetchProductMediaCandidates();
-        logger.info(`Found ${allMedia.length} media files (in Product Media folder or no folder)`);
-
-        const orphanedMedia = allMedia.filter(isOrphanedMedia);
-        const usedCount = allMedia.length - orphanedMedia.length;
-        logger.info(`${usedCount} media files are linked to products (keeping)`);
+        const orphanedMedia = await this.fetchOrphanedProductMedia();
         logger.info(`${orphanedMedia.length} media files are orphaned (no product link)`);
 
         if (orphanedMedia.length === 0) {
@@ -366,8 +301,11 @@ export class ShopwareCleanup extends ShopwareClient {
         return deleted;
     }
 
-    /** Media in the Product Media folder or without any folder, with their product links */
-    private async fetchProductMediaCandidates(): Promise<OrphanCandidateMedia[]> {
+    /**
+     * Media in the Product Media folder or without any folder that no product links.
+     * Shopware filters, because one file of a scaled catalog has thousands of product links.
+     */
+    private async fetchOrphanedProductMedia(): Promise<OrphanCandidateMedia[]> {
         const productMediaFolderId = await this.getProductMediaFolderId();
 
         logger.info("Searching for orphaned product media...");
@@ -380,8 +318,10 @@ export class ShopwareCleanup extends ShopwareClient {
                 return data as { data?: OrphanCandidateMedia[]; total?: number };
             },
             {
-                filter: [{ type: "or", queries: buildMediaFolderFilters(productMediaFolderId) }],
-                associations: { productMedia: {} },
+                filter: [
+                    { type: "or", queries: buildMediaFolderFilters(productMediaFolderId) },
+                    { type: "equals", field: "productMedia.id", value: null },
+                ],
             }
         );
     }
@@ -464,7 +404,8 @@ export class ShopwareCleanup extends ShopwareClient {
     }
 
     /**
-     * Delete all products visible in a SalesChannel
+     * Delete the products of a SalesChannel. Products that other SalesChannels show too
+     * (gift card, media showcase) stay and only lose their visibility here.
      * @param salesChannelId - The SalesChannel ID
      * @returns Number of deleted products
      */
@@ -474,15 +415,42 @@ export class ShopwareCleanup extends ShopwareClient {
         }
 
         logger.info(`Finding products in SalesChannel...`);
-        const products = await this.fetchAllPages<Schemas["Product"]>(
+        const products = await this.fetchProductsWithVisibilities(salesChannelId);
+        if (products.length === 0) {
+            logger.info(`No products found in SalesChannel.`);
+            return 0;
+        }
+
+        const isShared = (product: ProductWithVisibilities): boolean =>
+            (product.visibilities ?? []).some((v) => v.salesChannelId !== salesChannelId);
+        const ownProductIds = products.filter((p) => !isShared(p)).map((p) => p.id);
+        const sharedVisibilityIds = products
+            .filter(isShared)
+            .flatMap((p) => p.visibilities ?? [])
+            .filter((v) => v.salesChannelId === salesChannelId)
+            .map((v) => v.id);
+
+        logger.info(`Deleting ${ownProductIds.length} products from SalesChannel...`);
+        await this.deleteInBatches("product", ownProductIds, DELETE_BATCH_SIZE);
+        await this.deleteInBatches("product_visibility", sharedVisibilityIds, DELETE_BATCH_SIZE);
+
+        logger.info(
+            `Deleted ${ownProductIds.length} products, kept ${sharedVisibilityIds.length} shared with other SalesChannels.`
+        );
+        return ownProductIds.length;
+    }
+
+    /** Products visible in a SalesChannel, with every SalesChannel they are visible in */
+    private async fetchProductsWithVisibilities(
+        salesChannelId: string
+    ): Promise<ProductWithVisibilities[]> {
+        return this.fetchAllPages<ProductWithVisibilities>(
             async (body) => {
                 const { data } = await this.getClient().invoke(
                     "searchProduct post /search/product",
-                    {
-                        body,
-                    }
+                    { body }
                 );
-                return data as { data?: Schemas["Product"][]; total?: number };
+                return data as { data?: ProductWithVisibilities[]; total?: number };
             },
             {
                 filter: [
@@ -492,24 +460,13 @@ export class ShopwareCleanup extends ShopwareClient {
                         value: salesChannelId,
                     },
                 ],
+                associations: { visibilities: {} },
+                includes: {
+                    product: ["id", "visibilities"],
+                    product_visibility: ["id", "salesChannelId"],
+                },
             }
         );
-
-        if (products.length === 0) {
-            logger.info(`No products found in SalesChannel.`);
-            return 0;
-        }
-
-        logger.info(`Deleting ${products.length} products from SalesChannel...`);
-
-        await this.deleteInBatches(
-            "product",
-            products.map((p) => p.id),
-            DELETE_BATCH_SIZE
-        );
-
-        logger.info(`Deleted ${products.length} products.`);
-        return products.length;
     }
 
     /**
@@ -675,43 +632,114 @@ export class ShopwareCleanup extends ShopwareClient {
         logger.info(`  [Pagination] Complete: ${allItems.length} total items fetched.`);
         return allItems;
     }
+
     /**
-     * Collect all used property option IDs from products (with pagination)
+     * Which of these options any product uses, as property or variant option.
+     * One page of products settles small shops and the common options. The remaining options
+     * are checked one by one, so the time depends on the options and not on the products.
      */
-    private async collectUsedPropertyOptionIds(): Promise<Set<string>> {
+    private async collectUsedPropertyOptionIds(optionIds: string[]): Promise<Set<string>> {
         logger.info("  Collecting used property options from products...");
-        const allProducts = await this.fetchAllPages<ProductWithPropertiesAndOptions>(
-            async (body) => {
-                const { data } = await this.getClient().invoke(
-                    "searchProduct post /search/product",
-                    { body }
-                );
-                return data as { data?: ProductWithPropertiesAndOptions[]; total?: number };
-            },
-            {
-                associations: {
-                    properties: {},
-                    options: {},
-                },
-            }
+        const sample = await this.searchProducts<ProductWithPropertiesAndOptions>({
+            limit: USED_OPTION_SAMPLE_SIZE,
+            associations: { properties: {}, options: {} },
+        });
+        const usedOptionIds = new Set(
+            sample.flatMap((p) => [...(p.properties ?? []), ...(p.options ?? [])]).map((o) => o.id)
         );
-
-        const usedOptionIds = new Set<string>();
-        let propertiesCount = 0;
-        let optionsCount = 0;
-
-        for (const product of allProducts) {
-            propertiesCount += addNewIds(usedOptionIds, product.properties);
-            optionsCount += addNewIds(usedOptionIds, product.options);
+        if (sample.length < USED_OPTION_SAMPLE_SIZE) {
+            return usedOptionIds;
         }
 
-        logger.info(
-            `  Found ${usedOptionIds.size} property options used by ${allProducts.length} products`
+        const unseen = [...new Set(optionIds)].filter((id) => !usedOptionIds.has(id));
+        logger.info(`  Checking ${unseen.length} property options one by one...`);
+        const limiter = new ConcurrencyLimiter(USAGE_CHECK_CONCURRENCY);
+        const checks = await limiter.all(
+            unseen.map((id) => async () => ({
+                id,
+                used: await this.isUsedByProduct(PROPERTY_OPTION_USAGE_FIELDS, id),
+            }))
         );
-        logger.info(
-            `    (${propertiesCount} from properties, ${optionsCount} from variant options)`
-        );
+        for (const { id } of checks.filter((check) => check.used)) {
+            usedOptionIds.add(id);
+        }
         return usedOptionIds;
+    }
+
+    /** Whether a product has the value in one of the fields. One search per field: OR is slow. */
+    private async isUsedByProduct(
+        fields: string[],
+        value: string,
+        productFilter: Record<string, unknown>[] = []
+    ): Promise<boolean> {
+        for (const field of fields) {
+            const products = await this.searchProducts<{ id: string }>({
+                limit: 1,
+                filter: [{ type: "equals", field, value }, ...productFilter],
+                includes: { product: ["id"] },
+            });
+            if (products.length > 0) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Property groups the products of a SalesChannel use, as property or for their variants.
+     * Call it before the products are deleted. Variant children have no visibility of their own,
+     * their options are the configurator settings of the parent.
+     */
+    async findStorePropertyGroupIds(salesChannelName: string): Promise<string[]> {
+        const salesChannel = await this.getSalesChannelByName(salesChannelName);
+        if (!salesChannel) return [];
+
+        const groups = await this.fetchAllPropertyGroupsWithOptions();
+        return this.filterPropertyGroupsByUsage(
+            groups.map((group) => group.id),
+            true,
+            [{ type: "equals", field: "visibilities.salesChannelId", value: salesChannel.id }]
+        );
+    }
+
+    /** Delete the given property groups, except those a product still uses */
+    async deletePropertyGroupsWithoutProducts(groupIds: string[]): Promise<number> {
+        if (!this.isAuthenticated()) {
+            return 0;
+        }
+
+        const unused = await this.filterPropertyGroupsByUsage(groupIds, false);
+        await this.deleteInBatches("property_group", unused, PROPERTY_GROUP_DELETE_BATCH);
+        logger.info(
+            `Deleted ${unused.length} property groups, kept ${groupIds.length - unused.length} other products use.`
+        );
+        return unused.length;
+    }
+
+    /** The groups that products matching `productFilter` use (`used`) or do not use */
+    private async filterPropertyGroupsByUsage(
+        groupIds: string[],
+        used: boolean,
+        productFilter: Record<string, unknown>[] = []
+    ): Promise<string[]> {
+        const limiter = new ConcurrencyLimiter(USAGE_CHECK_CONCURRENCY);
+        const checks = await limiter.all(
+            groupIds.map((id) => async () => ({
+                id,
+                used: await this.isUsedByProduct(PROPERTY_GROUP_USAGE_FIELDS, id, productFilter),
+            }))
+        );
+        return checks.filter((check) => check.used === used).map((check) => check.id);
+    }
+
+    /** One product search. Throws without a result list: "no answer" must not read as "unused". */
+    private async searchProducts<T>(body: Record<string, unknown>): Promise<T[]> {
+        const { data } = await this.getClient().invoke("searchProduct post /search/product", {
+            body,
+        });
+        const products = (data as { data?: T[] } | null)?.data;
+        if (!products) {
+            throw new Error("Product search returned no result list");
+        }
+        return products;
     }
 
     /**
@@ -792,7 +820,9 @@ export class ShopwareCleanup extends ShopwareClient {
             return 0;
         }
 
-        const usedOptionIds = await this.collectUsedPropertyOptionIds();
+        const usedOptionIds = await this.collectUsedPropertyOptionIds(
+            allGroups.flatMap((group) => (group.options ?? []).map((option) => option.id))
+        );
         const unusedGroups = allGroups.filter((group) =>
             isUnusedPropertyGroup(group, usedOptionIds)
         );
@@ -842,7 +872,9 @@ export class ShopwareCleanup extends ShopwareClient {
             return 0;
         }
 
-        const usedOptionIds = await this.collectUsedPropertyOptionIds();
+        const usedOptionIds = await this.collectUsedPropertyOptionIds(
+            allOptions.map((option) => option.id)
+        );
         const unusedOptions = allOptions.filter((opt) => !usedOptionIds.has(opt.id));
 
         logger.info(`${unusedOptions.length} property options are unused`);
@@ -876,7 +908,8 @@ export class ShopwareCleanup extends ShopwareClient {
     async cleanupSalesChannel(
         salesChannelName: string,
         options: {
-            deletePropertyGroups?: boolean;
+            /** Groups of the store ({@link findStorePropertyGroupIds}), deleted when now unused */
+            propertyGroupIds?: string[];
             deleteManufacturers?: boolean;
             deleteSalesChannel?: boolean;
         } = {}
@@ -926,9 +959,11 @@ export class ShopwareCleanup extends ShopwareClient {
             });
         }
 
-        if (options.deletePropertyGroups) {
+        const propertyGroupIds = options.propertyGroupIds ?? [];
+        if (propertyGroupIds.length > 0) {
             await runCleanupStep(result.errors, "property groups", async () => {
-                result.propertyGroups = await this.deleteAllPropertyGroups();
+                result.propertyGroups =
+                    await this.deletePropertyGroupsWithoutProducts(propertyGroupIds);
             });
         }
 

@@ -114,8 +114,7 @@ export class CategoryImageProcessor {
         categoryName: string,
         base64Data: string
     ): Promise<boolean> {
-        const contentHash = deterministicUUID(base64Data).slice(0, 8);
-        const mediaId = categoryBannerMediaId(categoryId, contentHash);
+        const mediaId = bannerMediaIdFromImage(categoryId, base64Data);
         const currentMediaId = await this.getCategoryMediaId(context, categoryId);
         const hasFile = await mediaHasFile(context, mediaId);
         if (currentMediaId === mediaId && hasFile) {
@@ -124,7 +123,7 @@ export class CategoryImageProcessor {
         }
 
         if (!hasFile) {
-            const fileName = `${categoryName.replace(/[^a-zA-Z0-9]/g, "-")}-banner-${contentHash}`;
+            const fileName = categoryBannerFileName(categoryName, mediaId);
             const banner: BannerSource = { categoryId, categoryName, fileName, base64Data };
             await this.createAndUploadBannerMedia(context, mediaId, banner);
         }
@@ -245,7 +244,7 @@ interface BannerSource {
 
 /**
  * Upload banner image data to an existing media entity.
- * A duplicated file name is not an error (the file is already there).
+ * Every failure is an error, a taken file name too: the media would stay without a file.
  */
 async function uploadBannerFile(
     context: PostProcessorContext,
@@ -264,8 +263,6 @@ async function uploadBannerFile(
     if (uploadResponse.ok) return;
 
     const errorText = await uploadResponse.text();
-    if (errorText.includes("MEDIA_DUPLICATED_FILE_NAME")) return;
-
     logger.apiError("_action/media/upload (category)", uploadResponse.status, {
         categoryId: banner.categoryId,
         error: errorText,
@@ -296,9 +293,36 @@ async function assignCategoryMedia(
     throw new Error(`Failed to update category with image: ${updateResponse.status}`);
 }
 
+function bannerMediaIdFromImage(categoryId: string, base64Data: string): string {
+    return categoryBannerMediaId(categoryId, deterministicUUID(base64Data).slice(0, 8));
+}
+
+/** Media ID the cached banner of a category has in Shopware, null without a cached banner */
+export function cachedBannerMediaId(
+    images: PostProcessorContext["cache"]["images"],
+    salesChannelName: string,
+    categoryId: string
+): string | null {
+    const image = images.loadImageWithView(
+        salesChannelName,
+        categoryId,
+        "banner",
+        "category_media"
+    );
+    return image ? bannerMediaIdFromImage(categoryId, image) : null;
+}
+
 /** Media ID of a category banner: one per category and image content */
 export function categoryBannerMediaId(categoryId: string, contentHash: string): string {
     return deterministicUUID(`category-banner:${categoryId}:${contentHash}`);
+}
+
+/**
+ * File name of a category banner. Shopware file names are unique in the whole shop, so it
+ * needs the media ID: two stores can have the same category with the same image.
+ */
+function categoryBannerFileName(categoryName: string, mediaId: string): string {
+    return `${categoryName.replace(/[^a-zA-Z0-9]/g, "-")}-banner-${mediaId.slice(0, 12)}`;
 }
 
 /** The media exists and has an uploaded file */

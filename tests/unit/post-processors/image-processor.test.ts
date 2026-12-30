@@ -501,7 +501,58 @@ describe("ImageProcessor", () => {
             expect(result.errors).toEqual([]);
             expect(result.deleted).toBeGreaterThanOrEqual(2);
             expect(mockApi.deleteEntitiesMock).toHaveBeenCalled();
-            expect(mockApi.deleteEntityMock).toHaveBeenCalled();
+        });
+
+        test("deletes only the files no other product shows, after removing its own links", async () => {
+            const { context, mockApi } = createTestContext({
+                blueprint: createTestBlueprint(),
+                dryRun: false,
+            });
+            mockApi.mockSearchResponse("product", [{ id: "p1" }]);
+            mockApi.mockSearchResponse("product-media", [
+                { id: "pm-1", mediaId: "m-own" },
+                { id: "pm-2", mediaId: "m-shared" },
+            ]);
+            // Shopware answers the "no product link" filter with the unshared file only
+            mockApi.mockSearchResponse("media", [{ id: "m-own" }]);
+            mockApi.mockSearchResponse("category", []);
+
+            const result = await ImageProcessor.cleanup(context);
+
+            expect(result).toMatchObject({ deleted: 3, errors: [] });
+            const calls = mockApi.getCalls().map((c) => JSON.stringify(c));
+            const unlink = calls.findIndex((c) => c.includes("delete-product_media"));
+            const search = calls.findIndex((c) => c.includes("search/media"));
+            const remove = calls.findIndex((c) => c.includes('"delete-media"'));
+            expect(calls[search]).toContain(
+                '{"type":"equals","field":"productMedia.id","value":null}'
+            );
+            expect(unlink).toBeGreaterThanOrEqual(0);
+            expect(search).toBeGreaterThan(unlink);
+            expect(remove).toBeGreaterThan(search);
+            expect(calls[remove]).toContain("m-own");
+            expect(calls[remove]).not.toContain("m-shared");
+            expect(mockApi.deleteEntityMock).not.toHaveBeenCalled();
+        });
+
+        test("keeps the images of products that other SalesChannels show", async () => {
+            const { context, mockApi } = createTestContext({
+                blueprint: createTestBlueprint(),
+                dryRun: false,
+            });
+            const own = { salesChannelId: context.salesChannelId };
+            mockApi.mockSearchResponse("product", [
+                { id: "p1", visibilities: [own] },
+                { id: "gift-card", visibilities: [own, { salesChannelId: "other-sc" }] },
+            ]);
+            mockApi.mockSearchResponse("product-media", []);
+            mockApi.mockSearchResponse("category", []);
+
+            await ImageProcessor.cleanup(context);
+
+            const [search] = mockApi.getCallsByEndpoint("search/product-media");
+            expect(JSON.stringify(search?.body)).toContain('"p1"');
+            expect(JSON.stringify(search?.body)).not.toContain("gift-card");
         });
     });
 });

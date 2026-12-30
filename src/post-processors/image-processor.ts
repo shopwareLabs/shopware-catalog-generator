@@ -21,7 +21,11 @@ import type {
 } from "./index.js";
 
 import { productMediaTexts } from "../fixtures/index.js";
-import { getAllSalesChannelProductIds, searchAllByEqualsAny } from "../shopware/api-helpers.js";
+import {
+    findMediaWithoutProducts,
+    getOwnSalesChannelProductIds,
+    searchAllByEqualsAny,
+} from "../shopware/api-helpers.js";
 import {
     apiPost,
     ConcurrencyLimiter,
@@ -384,7 +388,7 @@ class ImageProcessorImpl implements PostProcessor {
 
         try {
             // Step 1: Get all products in this SalesChannel
-            const productIds = await getAllSalesChannelProductIds(context);
+            const productIds = await getOwnSalesChannelProductIds(context);
 
             if (productIds.length === 0) {
                 logger.info(`    No products found in SalesChannel`, { cli: true });
@@ -418,15 +422,14 @@ class ImageProcessorImpl implements PostProcessor {
                     cli: true,
                 });
 
-                // Step 4: Delete the actual media entities (only if not used elsewhere)
-                for (const mediaId of mediaIds) {
-                    try {
-                        await context.api.deleteEntity("media", mediaId);
-                        deleted++;
-                    } catch {
-                        // Media might still be in use elsewhere, skip
-                    }
-                }
+                // Step 4: Delete the files no other product shows
+                const unusedMediaIds = await findMediaWithoutProducts(context, mediaIds);
+                await context.api.deleteEntities("media", unusedMediaIds);
+                deleted += unusedMediaIds.length;
+                logger.info(
+                    `    ✓ Deleted ${unusedMediaIds.length} images, kept ${mediaIds.length - unusedMediaIds.length} that other products use`,
+                    { cli: true }
+                );
             } else {
                 logger.info(`    No product media found`, { cli: true });
             }

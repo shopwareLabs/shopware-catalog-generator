@@ -5,6 +5,7 @@
 import { describe, expect, mock, test } from "bun:test";
 
 import { ShopwareCleanup } from "../../../src/shopware/cleanup.js";
+import { createMockAdminClientWithInvoke } from "../../mocks/index.js";
 
 // =============================================================================
 // Test Setup
@@ -168,6 +169,37 @@ describe("ShopwareCleanup", () => {
             expect(deleteOp.entity).toBe("product");
             expect(deleteOp.action).toBe("delete");
             expect(deleteOp.payload).toHaveLength(3);
+        });
+
+        test("keeps products other SalesChannels show and removes only the visibility", async () => {
+            const { cleanup, mockClient } = createTestableCleanup();
+            const own = { id: "vis-own", salesChannelId: "sc-123" };
+            mockClient.mockSearchResponse("product", {
+                data: [
+                    { id: "prod-1", visibilities: [{ ...own, id: "vis-1" }] },
+                    {
+                        id: "shared",
+                        visibilities: [own, { id: "vis-other", salesChannelId: "sc-other" }],
+                    },
+                ],
+                total: 2,
+            });
+
+            const count = await cleanup.deleteProductsInSalesChannel("sc-123");
+
+            expect(count).toBe(1);
+            const deletes = mockClient.getCallsByOperation("sync post").map((call) => {
+                const body = (
+                    call.params as {
+                        body?: Array<{ entity: string; payload: Array<{ id: string }> }>;
+                    }
+                )?.body;
+                return [body?.[0]?.entity, body?.[0]?.payload.map((row) => row.id)];
+            });
+            expect(deletes).toEqual([
+                ["product", ["prod-1"]],
+                ["product_visibility", ["vis-own"]],
+            ]);
         });
 
         test("deletes in syncs of 250 products (one large delete timed out)", async () => {
@@ -334,27 +366,18 @@ describe("ShopwareCleanup", () => {
                         id: "media-1",
                         fileName: "product-image-1",
                         mediaFolderId: "folder-1",
-                        productMedia: [],
-                    },
-                    {
-                        id: "media-2",
-                        fileName: "product-image-2",
-                        mediaFolderId: "folder-1",
-                        productMedia: [{ id: "pm-1" }],
                     },
                     {
                         id: "media-3",
                         fileName: "product-image-3",
                         mediaFolderId: null,
-                        productMedia: [],
                     },
                 ],
-                total: 3,
+                total: 2,
             });
 
             const count = await cleanup.deleteOrphanedProductMedia(true);
 
-            // Should report 2 orphaned (media-1 and media-3 have no productMedia)
             expect(count).toBe(2);
 
             // No delete calls should be made in dry run
@@ -371,13 +394,11 @@ describe("ShopwareCleanup", () => {
                         id: "media-1",
                         fileName: "orphan-1",
                         mediaFolderId: "folder-1",
-                        productMedia: [],
                     },
                     {
                         id: "media-2",
                         fileName: "orphan-2",
                         mediaFolderId: null,
-                        productMedia: [],
                     },
                 ],
                 total: 2,
@@ -558,9 +579,9 @@ describe("ShopwareCleanup", () => {
             expect(result).toBe(0);
         });
 
-        test("deleteAllPropertyGroups returns 0 when not authenticated", async () => {
+        test("deletePropertyGroupsWithoutProducts returns 0 when not authenticated", async () => {
             const cleanup = new ShopwareCleanup();
-            const result = await cleanup.deleteAllPropertyGroups();
+            const result = await cleanup.deletePropertyGroupsWithoutProducts(["group-1"]);
             expect(result).toBe(0);
         });
 
@@ -640,7 +661,6 @@ function makeMedia(count: number, prefix = "media"): Array<Record<string, unknow
         id: `${prefix}-${i}`,
         fileName: `${prefix}-file-${i}`,
         mediaFolderId: null,
-        productMedia: [],
     }));
 }
 
@@ -660,8 +680,10 @@ describe("ShopwareCleanup orphaned media details", () => {
                     { type: "equals", field: "mediaFolderId", value: null },
                 ],
             },
+            { type: "equals", field: "productMedia.id", value: null },
         ]);
-        expect(body.associations).toEqual({ productMedia: {} });
+        // One file of a scaled catalog has thousands of product links
+        expect(body.associations).toBeUndefined();
     });
 
     test("only searches media without folder when there is no product media folder", async () => {
@@ -676,29 +698,16 @@ describe("ShopwareCleanup orphaned media details", () => {
         const body = searchBody(mockClient, "searchMedia");
         expect(body.filter).toEqual([
             { type: "or", queries: [{ type: "equals", field: "mediaFolderId", value: null }] },
+            { type: "equals", field: "productMedia.id", value: null },
         ]);
     });
 
     test("returns 0 without deleting when every media is linked to a product", async () => {
         const { cleanup, mockClient } = createTestableCleanup();
-        mockClient.mockSearchResponse("media", {
-            data: [{ id: "m-1", fileName: "a", mediaFolderId: null, productMedia: [{ id: "pm" }] }],
-            total: 1,
-        });
+        mockClient.mockSearchResponse("media", { data: [], total: 0 });
 
         expect(await cleanup.deleteOrphanedProductMedia(false)).toBe(0);
         expect(deletedPathIds(mockClient)).toEqual([]);
-    });
-
-    test("treats media without productMedia association as orphaned", async () => {
-        const { cleanup, mockClient } = createTestableCleanup();
-        mockClient.mockSearchResponse("media", {
-            data: [{ id: "m-1", fileName: "a", mediaFolderId: "f" }],
-            total: 1,
-        });
-
-        expect(await cleanup.deleteOrphanedProductMedia(false)).toBe(1);
-        expect(deletedPathIds(mockClient)).toEqual(["m-1"]);
     });
 
     test("dry run with many orphans returns the full count", async () => {
@@ -897,6 +906,63 @@ describe("ShopwareCleanup unused property options", () => {
     });
 });
 
+describe("ShopwareCleanup used options in shops with many products", () => {
+    type ProductSearch = {
+        associations?: unknown;
+        filter?: Array<{ field: string; value: string }>;
+    };
+
+    /** Full first product page that uses o-common; other options are answered per search */
+    function setup(answer: (field: string, optionId: string) => unknown) {
+        const searches: ProductSearch[] = [];
+        const deleted: string[] = [];
+        const options = ["o-common", "o-property", "o-variant", "o-unused"].map((id) => ({ id }));
+        const page = Array.from({ length: 500 }, (_, i) => ({
+            id: `p-${i}`,
+            properties: [{ id: "o-common" }],
+        }));
+        const client = createMockAdminClientWithInvoke(async (operation, { body }) => {
+            if (operation.includes("/search/property-group-option")) {
+                return { data: { data: options } };
+            }
+            if (operation.includes("/search/product")) {
+                const search = body as ProductSearch;
+                searches.push(search);
+                const filter = search.filter?.[0];
+                return { data: filter ? answer(filter.field, filter.value) : { data: page } };
+            }
+            const operations = body as SyncOperationBody[];
+            deleted.push(...operations.flatMap((op) => op.payload.map(({ id }) => id)));
+            return { data: {} };
+        });
+        return { cleanup: new ShopwareCleanup(client), searches, deleted };
+    }
+
+    test("checks options the first page does not use one by one", async () => {
+        const { cleanup, searches, deleted } = setup((field, id) => {
+            const used =
+                (field === "properties.id" && id === "o-property") ||
+                (field === "options.id" && id === "o-variant");
+            return { data: used ? [{ id: "p" }] : [] };
+        });
+
+        expect(await cleanup.deleteUnusedPropertyOptions(false)).toBe(1);
+
+        expect(deleted).toEqual(["o-unused"]);
+        expect(searches.filter((search) => search.associations)).toHaveLength(1);
+        const checked = searches.flatMap((search) => search.filter ?? []).map((f) => f.value);
+        expect(checked).not.toContain("o-common");
+        expect(checked).toHaveLength(5);
+    });
+
+    test("deletes nothing when a check gets no result list", async () => {
+        const { cleanup, deleted } = setup(() => null);
+
+        await expect(cleanup.deleteUnusedPropertyOptions(false)).rejects.toThrow("no result list");
+        expect(deleted).toEqual([]);
+    });
+});
+
 describe("ShopwareCleanup cleanupSalesChannel steps", () => {
     function setup() {
         const { cleanup, mockClient } = createTestableCleanup();
@@ -921,9 +987,9 @@ describe("ShopwareCleanup cleanupSalesChannel steps", () => {
             steps.push(`root:${id}`);
             return true;
         };
-        cleanup.deleteAllPropertyGroups = async () => {
-            steps.push("property-groups");
-            return 4;
+        cleanup.deletePropertyGroupsWithoutProducts = async (ids: string[]) => {
+            steps.push(`property-groups:${ids.join(",")}`);
+            return ids.length;
         };
         return { cleanup, steps };
     }
@@ -932,7 +998,7 @@ describe("ShopwareCleanup cleanupSalesChannel steps", () => {
         const { cleanup, steps } = setup();
 
         const result = await cleanup.cleanupSalesChannel("store", {
-            deletePropertyGroups: true,
+            propertyGroupIds: ["group-1", "group-2"],
             deleteSalesChannel: true,
             deleteManufacturers: true,
         });
@@ -942,12 +1008,12 @@ describe("ShopwareCleanup cleanupSalesChannel steps", () => {
             "categories:root-1",
             "sales-channel:sc-1",
             "root:root-1",
-            "property-groups",
+            "property-groups:group-1,group-2",
         ]);
         expect(result).toEqual({
             products: 2,
             categories: 3,
-            propertyGroups: 4,
+            propertyGroups: 2,
             manufacturers: 0,
             salesChannelDeleted: true,
             rootCategoryDeleted: true,
@@ -985,13 +1051,13 @@ describe("ShopwareCleanup cleanupSalesChannel steps", () => {
         cleanup.deleteSalesChannel = async () => {
             throw new Error("sc down");
         };
-        cleanup.deleteAllPropertyGroups = async () => {
+        cleanup.deletePropertyGroupsWithoutProducts = async () => {
             throw new Error("groups down");
         };
 
         const result = await cleanup.cleanupSalesChannel("store", {
             deleteSalesChannel: true,
-            deletePropertyGroups: true,
+            propertyGroupIds: ["group-1", "group-2"],
         });
 
         expect(steps).toEqual([]);
@@ -1017,5 +1083,78 @@ describe("ShopwareCleanup cleanupSalesChannel steps", () => {
         expect(result.salesChannelDeleted).toBe(true);
         expect(result.rootCategoryDeleted).toBe(false);
         expect(result.errors).toEqual(["Failed to delete SalesChannel: root down"]);
+    });
+});
+
+describe("ShopwareCleanup property groups of one store", () => {
+    interface ProductSearch {
+        filter: Array<{ field: string; value: string }>;
+    }
+
+    /** `usage`: group ID → fields through which products of the store / of other stores use it */
+    function setup(usage: { store?: Record<string, string>; others?: Record<string, string> }) {
+        const { cleanup, mockClient } = createTestableCleanup();
+        const deleted: string[] = [];
+        mockClient.mockSearchResponse("sales-channel", {
+            data: [{ id: "sc-1", navigationCategoryId: "root-1" }],
+            total: 1,
+        });
+        mockClient.mockSearchResponse("property-group", {
+            data: [{ id: "color" }, { id: "size" }, { id: "music-only" }],
+            total: 3,
+        });
+        const base = mockClient.invoke.getMockImplementation();
+        mockClient.invoke.mockImplementation(async (operation, params) => {
+            if (operation.includes("sync post")) {
+                for (const [, id] of JSON.stringify(params).matchAll(/"id":"([^"]+)"/g)) {
+                    if (id) deleted.push(id);
+                }
+                return {};
+            }
+            if (!operation.includes("/search/product")) return base?.(operation, params);
+            const { filter } = (params as { body: ProductSearch }).body;
+            const [group, store] = filter;
+            const matches = (map: Record<string, string> = {}): boolean =>
+                group !== undefined && map[group.value] === group.field;
+            const used = matches(usage.store) || (!store && matches(usage.others));
+            return { data: { data: used ? [{ id: "p" }] : [], total: used ? 1 : 0 } };
+        });
+        return { cleanup, mockClient, deleted };
+    }
+
+    test("finds groups used as property or by the variants of a parent", async () => {
+        const { cleanup } = setup({
+            store: { color: "configuratorSettings.option.groupId", size: "properties.groupId" },
+            others: { "music-only": "properties.groupId" },
+        });
+
+        expect(await cleanup.findStorePropertyGroupIds("store")).toEqual(["color", "size"]);
+    });
+
+    test("finds nothing for a SalesChannel that does not exist", async () => {
+        const { cleanup, mockClient } = setup({ store: { color: "properties.groupId" } });
+        mockClient.mockSearchResponse("sales-channel", { data: [], total: 0 });
+
+        expect(await cleanup.findStorePropertyGroupIds("gone")).toEqual([]);
+    });
+
+    test("keeps groups that other products still use", async () => {
+        const { cleanup, deleted } = setup({ others: { color: "options.groupId" } });
+
+        expect(await cleanup.deletePropertyGroupsWithoutProducts(["color", "size"])).toBe(1);
+        expect(deleted).toEqual(["size"]);
+    });
+
+    test("deletes nothing when a usage search has no result list", async () => {
+        const { cleanup, mockClient, deleted } = setup({});
+        const base = mockClient.invoke.getMockImplementation();
+        mockClient.invoke.mockImplementation(async (operation, params) =>
+            operation.includes("/search/product") ? { data: {} } : base?.(operation, params)
+        );
+
+        await expect(cleanup.deletePropertyGroupsWithoutProducts(["color"])).rejects.toThrow(
+            "no result list"
+        );
+        expect(deleted).toEqual([]);
     });
 });

@@ -540,7 +540,9 @@ export const CLEANUP = defineCommand({
         deleteProps: z
             .boolean()
             .default(false)
-            .describe("Also delete all property groups (use with caution)"),
+            .describe(
+                "Also delete the property groups that only products of this SalesChannel use"
+            ),
         processors: z
             .array(z.enum(["all", ...processorNames] as [string, ...string[]]))
             .default([])

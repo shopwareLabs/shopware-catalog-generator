@@ -5,6 +5,7 @@ import {
     categoryBannerMediaId,
 } from "../../../src/post-processors/category-image-processor.js";
 import { deterministicUUID } from "../../../src/utils/index.js";
+import { ShopwareApiError } from "../../../src/utils/shopware-request.js";
 import { createTestBlueprint } from "../../helpers/blueprint-factory.js";
 import { createTestContext } from "../../helpers/post-processor-context.js";
 
@@ -63,7 +64,7 @@ describe("CategoryImageProcessor", () => {
         expect(mockApi.deleteEntityMock).not.toHaveBeenCalled();
     });
 
-    test("uploads a new banner with a content hash in the file name", async () => {
+    test("uploads a new banner with its media ID in the file name", async () => {
         const { context, mockApi } = setup({ mediaId: null }, []);
 
         const uploaded = await new CategoryImageProcessor().uploadCategoryImage(
@@ -77,7 +78,9 @@ describe("CategoryImageProcessor", () => {
         const uploads = mockApi.getCallsByEndpoint("_action/media/");
         expect(uploads).toHaveLength(1);
         expect(uploads[0]?.endpoint).toContain(BANNER_ID);
-        expect(uploads[0]?.endpoint).toContain(`fileName=Rock---Roll-banner-${HASH}`);
+        expect(uploads[0]?.endpoint).toContain(
+            `fileName=Rock---Roll-banner-${BANNER_ID.slice(0, 12)}`
+        );
         expect(syncBodies(mockApi)).toEqual([
             {
                 createMedia: {
@@ -103,6 +106,31 @@ describe("CategoryImageProcessor", () => {
             },
         ]);
         expect(mockApi.deleteEntityMock).not.toHaveBeenCalled();
+    });
+
+    test("two stores with the same category and image get different file names", async () => {
+        const { context, mockApi } = setup({ mediaId: null }, []);
+        const processor = new CategoryImageProcessor();
+
+        await processor.uploadCategoryImage(context, "cat-1", "Guitars", IMAGE);
+        await processor.uploadCategoryImage(context, "cat-2", "Guitars", IMAGE);
+
+        const fileNames = mockApi
+            .getCallsByEndpoint("_action/media/")
+            .map((call) => call.endpoint.split("fileName=")[1]);
+        expect(new Set(fileNames).size).toBe(2);
+    });
+
+    test("fails when the file name is taken instead of linking an empty media", async () => {
+        const { context, mockApi } = setup({ mediaId: null }, []);
+        mockApi.postRaw = async () => {
+            throw new ShopwareApiError("CONTENT__MEDIA_DUPLICATED_FILE_NAME", 400);
+        };
+
+        await expect(
+            new CategoryImageProcessor().uploadCategoryImage(context, "cat-1", "Guitars", IMAGE)
+        ).rejects.toThrow("Failed to upload category image: 400");
+        expect(syncBodies(mockApi).some((body) => "updateCategory" in Object(body))).toBe(false);
     });
 
     test("replaces a changed banner and deletes the old media", async () => {

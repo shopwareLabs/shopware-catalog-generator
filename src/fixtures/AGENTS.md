@@ -94,8 +94,8 @@ import { PROMOTIONS, PromotionDefinition } from "../fixtures/index.js";
 `PromotionDefinition` fields: `name`, `code`, `discountType` (`"percentage" | "absolute"`),
 `discountValue`, `scope` (`"cart" | "delivery"`), optional `maxValue`, optional `freeShipping`.
 
-> **Note:** Demo promotions are global (not scoped to a SalesChannel). Cleanup deletes them
-> by code across all SalesChannels. This is intentional — promotion codes are store-wide.
+> **Note:** All SalesChannels share the same demo promotions. Cleanup unlinks them from the
+> SalesChannel and deletes only those that no other SalesChannel uses.
 > Names are translated, so never look promotions up by name.
 
 ## translatable-texts.ts

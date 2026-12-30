@@ -150,6 +150,11 @@ export function toStoreScopedName(name: string, salesChannelName: string): strin
     return `${name} [${salesChannelName}]`;
 }
 
+/** Name of the store's child theme */
+export function toStoreThemeName(salesChannelName: string): string {
+    return `${capitalizeString(salesChannelName)} Theme`;
+}
+
 /**
  * Convert a fixture/page name to a URL-safe slug used by landing pages.
  */

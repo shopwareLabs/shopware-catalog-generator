@@ -5,7 +5,7 @@
  * Usage:
  *   bun run cleanup -- --salesChannel="furniture"           - Delete products and categories
  *   bun run cleanup -- --salesChannel="furniture" --delete  - Also delete the SalesChannel itself
- *   bun run cleanup -- --salesChannel="furniture" --props   - Also delete property groups
+ *   bun run cleanup -- --salesChannel="furniture" --props   - Also delete property groups only it uses
  *   bun run cleanup -- --salesChannel="music" --processors=customers  - Cleanup specific processor entities
  *   bun run cleanup:media                                   - Delete unused product media
  *
@@ -145,7 +145,7 @@ To also clear local cache, use: bun run cache:clear -- <salesChannel>
 Usage:
   bun run cleanup -- --salesChannel="name"                   Delete products and categories
   bun run cleanup -- --salesChannel="name" --delete          Also delete the SalesChannel itself
-  bun run cleanup -- --salesChannel="name" --props           Also delete property groups
+  bun run cleanup -- --salesChannel="name" --props           Also delete property groups only it uses
   bun run cleanup -- --salesChannel="name" --manufacturers   Delete the store's manufacturers (processor)
   bun run cleanup -- --salesChannel="name" --processors=customers  Cleanup specific processor entities
   bun run cleanup -- --salesChannel="name" --processors=all  Cleanup ALL processor entities
@@ -161,7 +161,7 @@ Global Cleanup (no SalesChannel required):
 Options:
   --salesChannel=<name>   SalesChannel to clean up (required for most operations)
   --delete                Also delete the SalesChannel itself
-  --props                 Also delete all property groups (use with caution)
+  --props                 Also delete the property groups that only its products use
   --manufacturers         Same as adding "manufacturers" to --processors
   --processors=<list>     Cleanup entities from specific processors (comma-separated)
   --processors=all        Cleanup entities from ALL processors

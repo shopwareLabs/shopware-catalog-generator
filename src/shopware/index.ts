@@ -55,6 +55,13 @@ export {
     resolveLocaleContent,
     SYSTEM_LANGUAGE_ID,
 } from "./languages.js";
+export { deleteStoreLeftovers } from "./store-leftovers.js";
+export {
+    deleteUnusedMedia,
+    findStoreMediaIds,
+    type StoreMediaCleanupResult,
+    type StoreMediaQuery,
+} from "./store-media.js";
 export {
     buildTranslationOperations,
     type CmsPageStructure,
@@ -169,19 +176,14 @@ export class DataHydrator extends ShopwareHydrator {
         return this.cleanup.deletePropertyGroups(groupNames);
     }
 
-    async deleteAllPropertyGroups(): Promise<number> {
-        return this.cleanup.deleteAllPropertyGroups();
+    async findStorePropertyGroupIds(salesChannelName: string): Promise<string[]> {
+        return this.cleanup.findStorePropertyGroupIds(salesChannelName);
     }
 
-    async cleanupCategory(
-        categoryName: string,
-        options: { deletePropertyGroups?: boolean } = {}
-    ): Promise<{
-        products: number;
-        category: boolean;
-        propertyGroups: number;
-    }> {
-        return this.cleanup.cleanupCategory(categoryName, options);
+    /** Root category of the SalesChannel the cleanup finds for this name */
+    async findCleanupRootCategoryId(salesChannelName: string): Promise<string | null> {
+        const salesChannel = await this.cleanup.getSalesChannelByName(salesChannelName);
+        return salesChannel?.navigationCategoryId || null;
     }
 
     async deleteOrphanedProductMedia(dryRun = false): Promise<number> {
@@ -203,7 +205,7 @@ export class DataHydrator extends ShopwareHydrator {
     async cleanupSalesChannel(
         salesChannelName: string,
         options: {
-            deletePropertyGroups?: boolean;
+            propertyGroupIds?: string[];
             deleteManufacturers?: boolean;
             deleteSalesChannel?: boolean;
         } = {}

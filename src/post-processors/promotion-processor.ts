@@ -26,6 +26,13 @@ import { errorMessage } from "./processor-utils.js";
 
 const PROMOTION_PREFIX = "demo-promo";
 
+/** Demo promotion with the SalesChannels it is linked to */
+interface DemoPromotion {
+    id: string;
+    code: string;
+    salesChannels?: Array<{ id: string; salesChannelId: string }>;
+}
+
 type PromotionOutcome = "linked" | "created" | { error: string };
 
 class PromotionProcessorImpl implements PostProcessor {
@@ -130,15 +137,12 @@ class PromotionProcessorImpl implements PostProcessor {
         }
 
         try {
-            const promotionIds = (await this.findExistingPromotions(context)).map((p) => p.id);
-            if (promotionIds.length === 0) {
+            const promotions = await this.findExistingPromotions(context);
+            if (promotions.length === 0) {
                 logger.info("    No demo promotions found", { cli: true });
                 return { name: this.name, deleted: 0, errors: [], durationMs: 0 };
             }
-
-            await context.api.deleteEntities("promotion", promotionIds);
-            deleted = promotionIds.length;
-            logger.info(`    Deleted ${deleted} promotions`, { cli: true });
+            deleted = await this.removePromotions(context, promotions);
         } catch (error) {
             errors.push(
                 `Promotion cleanup failed: ${error instanceof Error ? error.message : String(error)}`
@@ -146,6 +150,38 @@ class PromotionProcessorImpl implements PostProcessor {
         }
 
         return { name: this.name, deleted, errors, durationMs: 0 };
+    }
+
+    /**
+     * Every SalesChannel shares the same promotions: unlink them from this one and delete
+     * only those that no other SalesChannel uses. Returns the number of removed rows.
+     */
+    private async removePromotions(
+        context: PostProcessorContext,
+        promotions: DemoPromotion[]
+    ): Promise<number> {
+        const isShared = (promotion: DemoPromotion): boolean =>
+            (promotion.salesChannels ?? []).some(
+                (link) => link.salesChannelId !== context.salesChannelId
+            );
+        const unusedIds = promotions.filter((p) => !isShared(p)).map((p) => p.id);
+        const linkIds = promotions
+            .filter(isShared)
+            .flatMap((p) => p.salesChannels ?? [])
+            .filter((link) => link.salesChannelId === context.salesChannelId)
+            .map((link) => link.id);
+
+        if (unusedIds.length > 0) {
+            await context.api.deleteEntities("promotion", unusedIds);
+            logger.info(`    Deleted ${unusedIds.length} promotions`, { cli: true });
+        }
+        if (linkIds.length > 0) {
+            await context.api.deleteEntities("promotion_sales_channel", linkIds);
+            logger.info(`    Unlinked ${linkIds.length} promotions other SalesChannels use`, {
+                cli: true,
+            });
+        }
+        return unusedIds.length + linkIds.length;
     }
 
     private async createPromotion(
@@ -209,14 +245,19 @@ class PromotionProcessorImpl implements PostProcessor {
     }
 
     /** Promotions with one of the demo codes. Throws when the search fails. */
-    private async findExistingPromotions(
-        context: PostProcessorContext
-    ): Promise<Array<{ id: string; code: string }>> {
+    private async findExistingPromotions(context: PostProcessorContext): Promise<DemoPromotion[]> {
         const codes = PROMOTIONS.map((p) => p.code);
-        return context.api.searchEntities<{ id: string; code: string }>(
+        return context.api.searchEntities<DemoPromotion>(
             "promotion",
             [{ type: "equalsAny", field: "code", value: codes }],
-            { includes: { promotion: ["id", "code"] }, limit: 50 }
+            {
+                associations: { salesChannels: {} },
+                includes: {
+                    promotion: ["id", "code", "salesChannels"],
+                    promotion_sales_channel: ["id", "salesChannelId"],
+                },
+                limit: 50,
+            }
         );
     }
 

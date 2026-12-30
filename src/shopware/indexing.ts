@@ -53,6 +53,49 @@ export const MIN_ROWS_FOR_RANGES = 2_000;
  */
 export const SKIPPED_INDEXERS: ReadonlySet<string> = new Set(["media.indexer"]);
 
+/**
+ * Indexers of Shopware 6.5, streams before products ({@link streamsBeforeProducts}). Its `cache_info` has no `indexers` field (6.6+),
+ * but `_action/indexing/{name}` works the same. The route answers `finish: true` for an unknown
+ * name, so a shop without one of them (no Storefront, no theme.indexer) is fine.
+ * `product_stream_mapping.indexer` is left out: the product indexer does its full run.
+ *
+ * `product.indexer` runs twice: 6.5 writes the stream mappings before it builds the category
+ * tree (6.6+ does it the other way round), so streams that filter by category only match in the
+ * second pass.
+ */
+export const FALLBACK_INDEXERS: readonly string[] = [
+    "landing_page.indexer",
+    "product_stream.indexer",
+    "product.indexer",
+    "product.indexer",
+    "customer.indexer",
+    "sales_channel.indexer",
+    "category.indexer",
+    "media.indexer",
+    "media_folder_configuration.indexer",
+    "media_folder.indexer",
+    "newsletter_recipient.indexer",
+    "rule.indexer",
+    "flow.indexer",
+    "payment_method.indexer",
+    "promotion.indexer",
+    "theme.indexer",
+];
+
+/**
+ * Moves `product_stream.indexer` in front of `product.indexer`. The product indexer writes
+ * `product_stream_mapping` only for streams whose `api_filter` is built, which is the job of the
+ * stream indexer. Shopware registers them the other way round, so the streams of a first import
+ * would get no mappings.
+ */
+export function streamsBeforeProducts(names: readonly string[]): string[] {
+    const productIndex = names.indexOf("product.indexer");
+    if (productIndex === -1 || !names.includes("product_stream.indexer")) return [...names];
+    const before = names.slice(0, productIndex).filter((name) => name !== "product_stream.indexer");
+    const after = names.slice(productIndex).filter((name) => name !== "product_stream.indexer");
+    return [...before, "product_stream.indexer", ...after];
+}
+
 export interface RunIndexerOptions {
     /** First delay of the connection retry (ms), doubled per retry */
     retryDelayMs?: number;
@@ -98,10 +141,14 @@ export interface ReindexResult {
     durationMs: number;
 }
 
-/** Indexer names in the shop's registry order (`GET _action/cache_info`) */
+/**
+ * Indexer names in the shop's registry order (`GET _action/cache_info`), or
+ * {@link FALLBACK_INDEXERS} when the shop does not list them (6.5).
+ */
 export async function listIndexers(api: ShopwareApi): Promise<string[]> {
     const info = await api.get<CacheInfoResponse>("_action/cache_info");
-    return Object.keys(info.indexers ?? {});
+    const names = Object.keys(info.indexers ?? {});
+    return names.length > 0 ? names : [...FALLBACK_INDEXERS];
 }
 
 /**
@@ -334,14 +381,15 @@ async function runNamedIndexer(api: ShopwareApi, name: string): Promise<IndexerR
 }
 
 /**
- * Run the indexers of the shop synchronously, in registry order, without
- * {@link SKIPPED_INDEXERS}. A failing indexer does not stop the later ones; the error at the end
+ * Run the indexers of the shop synchronously, in registry order but with
+ * {@link streamsBeforeProducts}, without {@link SKIPPED_INDEXERS}. A failing indexer does not stop the later ones; the error at the end
  * names every failed one. A lost connection does stop the run: each later indexer would only
  * wait out its own retries.
  */
 export async function reindexShop(api: ShopwareApi): Promise<ReindexResult> {
     const started = Date.now();
-    const names = (await listIndexers(api)).filter((name) => !SKIPPED_INDEXERS.has(name));
+    const listed = (await listIndexers(api)).filter((name) => !SKIPPED_INDEXERS.has(name));
+    const names = streamsBeforeProducts(listed);
     logger.info(`Indexing shop (${names.length} indexers)...`, { cli: true });
 
     const indexers: IndexerRun[] = [];
