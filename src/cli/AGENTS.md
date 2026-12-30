@@ -310,6 +310,8 @@ bun run cleanup -- --salesChannel="music" --full --delete
 The core cleanup also deletes the store's page, banner and theme images that nothing shows any more.
 Use `--full --delete`: without it the pages and the theme still exist and keep their images. For
 stores that are already deleted it finds the images by file name and, with the cache, the banners.
+With `--full`, a store that is already deleted is a note and not an error: the processor cleanups are
+skipped and the core cleanup removes its leftovers. `--processors` alone still fails for it.
 
 #### Global Cleanup (no SalesChannel required)
 

@@ -283,7 +283,7 @@ export async function cleanupSalesChannelData(
     }
 
     if (processors.length > 0) {
-        lines.push(...(await cleanupProcessorEntities(shopware, salesChannel, processors, dryRun)));
+        lines.push(...(await cleanupProcessorEntities(shopware, options, processors)));
     }
     if (!runCore) return lines;
 
@@ -293,16 +293,20 @@ export async function cleanupSalesChannelData(
     return lines;
 }
 
+/** With full, the core cleanup still removes what is left of a deleted store: not an error */
+function missingStoreLines(salesChannel: string, full: boolean): string[] {
+    const missing = `SalesChannel "${salesChannel}" not found in Shopware.`;
+    if (!full) return [`Error: ${missing}`];
+    return [`Note: ${missing} Processor cleanups skipped, cleaning up its leftovers.`, ""];
+}
+
 async function cleanupProcessorEntities(
     shopware: CleanupShopware,
-    salesChannel: string,
-    processors: string[],
-    dryRun: boolean
+    { salesChannel, dryRun, full }: SalesChannelCleanupOptions,
+    processors: string[]
 ): Promise<string[]> {
     const salesChannelId = await shopware.findSalesChannelId(salesChannel);
-    if (!salesChannelId) {
-        return [`Error: SalesChannel "${salesChannel}" not found in Shopware.`];
-    }
+    if (!salesChannelId) return missingStoreLines(salesChannel, full);
 
     let results: PostProcessorCleanupResult[];
     try {

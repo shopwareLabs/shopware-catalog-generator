@@ -229,6 +229,24 @@ describe("cleanup-service", () => {
         expect(shopware.calls).toEqual([]);
     });
 
+    test.each([false, true])(
+        "full cleanup of a deleted store is a note, not an error (dry run: %p)",
+        async (dryRun) => {
+            const lines = await cleanupSalesChannelData(
+                { ...BASE, salesChannel: "gone", full: true, dryRun },
+                deps
+            );
+
+            expect(errors(lines)).toEqual([]);
+            expect(lines).toContain(
+                'Note: SalesChannel "gone" not found in Shopware. ' +
+                    "Processor cleanups skipped, cleaning up its leftovers."
+            );
+            expect(shopware.calls.some((call) => call.startsWith("processors:"))).toBe(false);
+            expect(shopware.calls.includes("leftovers:gone")).toBe(!dryRun);
+        }
+    );
+
     test("processor and core errors become Error lines (non-zero CLI exit)", async () => {
         shopware = fakeShopware({
             cleanupProcessors: async () => [
