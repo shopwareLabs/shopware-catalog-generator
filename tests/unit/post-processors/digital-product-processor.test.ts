@@ -127,7 +127,6 @@ describe("DigitalProductProcessor", () => {
 
             const { context, mockApi } = createTestContext();
             mockApi.mockPostResponse("search/product", { data: [] });
-            mockApi.mockPostResponse("search/tax", { data: [{ id: "tax-1" }] });
             mockApi.mockPostResponse("search/product-visibility", { data: [] });
             mockApi.mockPostResponse("search/product-download", { data: [] });
             const result = await DigitalProductProcessor.process(context);
@@ -143,7 +142,6 @@ describe("DigitalProductProcessor", () => {
         test("creates download media in the product download folder", async () => {
             const { context, mockApi } = createTestContext();
             mockApi.mockPostResponse("search/product", { data: [] });
-            mockApi.mockPostResponse("search/tax", { data: [{ id: "tax-1" }] });
             mockApi.mockPostResponse("search/product-download", { data: [] });
             mockApi.mockSearchResponse("media-default-folder", [
                 { folder: { id: "download-folder" } },
@@ -160,7 +158,6 @@ describe("DigitalProductProcessor", () => {
         test("deletes voucher media without a download before uploading a new one", async () => {
             const { context, mockApi } = createTestContext();
             mockApi.mockPostResponse("search/product", { data: [] });
-            mockApi.mockPostResponse("search/tax", { data: [{ id: "tax-1" }] });
             mockApi.mockPostResponse("search/product-download", { data: [] });
             mockApi.mockSearchResponse("media", [
                 { id: "orphan-1", productDownloads: [] },
@@ -189,7 +186,6 @@ describe("DigitalProductProcessor", () => {
         test("deletes the empty media when the voucher upload fails", async () => {
             const { context, mockApi } = createTestContext();
             mockApi.mockPostResponse("search/product", { data: [] });
-            mockApi.mockPostResponse("search/tax", { data: [{ id: "tax-1" }] });
             mockApi.mockPostResponse("search/product-download", { data: [] });
             const uploadSpy = spyOn(mockApi, "uploadMedia").mockImplementation(
                 (_mediaId, _file, _fileName, extension) =>
@@ -225,7 +221,6 @@ describe("DigitalProductProcessor", () => {
 
         function mockNewGiftCard(mockApi: ReturnType<typeof createTestContext>["mockApi"]): void {
             mockApi.mockPostResponse("search/product", { data: [] });
-            mockApi.mockPostResponse("search/tax", { data: [{ id: "tax-1" }] });
             mockApi.mockPostResponse("search/product-download", { data: [] });
         }
 

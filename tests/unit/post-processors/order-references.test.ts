@@ -15,12 +15,14 @@ import { MockApiHelpers } from "../../mocks/index.js";
 const PAYMENT_HANDLERS = "Shopware\\Core\\Checkout\\Payment\\Cart\\PaymentHandler\\";
 const price = [{ currencyId: "eur", net: 10, gross: 11.9 }];
 
+const ENTIRE_COUNTRY = { technicalName: "entire_country" };
+
 const parent = {
     id: "prod-1",
     productNumber: "AI-1",
     name: null,
     price,
-    tax: { taxRate: 19 },
+    taxId: "standard",
 };
 
 function variantRow(id: string, options: Array<[string, string]>, own: object = {}): object {
@@ -30,7 +32,7 @@ function variantRow(id: string, options: Array<[string, string]>, own: object = 
         productNumber: `AI-1.${id}`,
         name: null,
         price: null,
-        tax: null,
+        taxId: null,
         options: options.map(([group, name]) => ({ name, group: { name: group } })),
         ...own,
     };
@@ -87,6 +89,18 @@ async function load(shop: Shop, orders = [order()]): Promise<LoadedOrderReferenc
             }))
         )
     );
+    mockApi.mockSearchResponse("tax", [
+        {
+            id: "standard",
+            taxRate: 19,
+            rules: [
+                { taxRate: 20, countryId: "at", activeFrom: "2020-01-01", type: ENTIRE_COUNTRY },
+                { taxRate: 18, countryId: "at", activeFrom: null, type: ENTIRE_COUNTRY },
+                { taxRate: 25, countryId: "at", activeFrom: "2999-01-01", type: ENTIRE_COUNTRY },
+                { taxRate: 1, countryId: "us", type: { technicalName: "zip_code" } },
+            ],
+        },
+    ]);
     mockApi.mockSearchResponse("customer", shop.customers ?? []);
     mockApi.mockSearchResponse("promotion", shop.promotions ?? []);
     mockApi.mockSearchResponseSequence("product", [shop.products ?? [parent], shop.variants ?? []]);
@@ -123,6 +137,7 @@ describe("findProduct", () => {
             name: "Planned name",
             price: { net: 10, gross: 11.9 },
             taxRate: 19,
+            countryTaxRates: new Map([["at", 20]]),
             parentId: "prod-1",
             options: [{ group: "Color", option: "white" }],
         });

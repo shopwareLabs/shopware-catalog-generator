@@ -85,9 +85,22 @@ interface ProductRow {
     productNumber: string;
     name?: string | null;
     price?: CurrencyPrice[] | null;
-    tax?: { taxRate: number } | null;
+    taxId?: string | null;
     options?: Array<{ name?: string | null; group?: { name?: string | null } | null }>;
 }
+
+interface TaxRow {
+    id: string;
+    taxRate: number;
+    rules?: Array<{
+        taxRate: number;
+        countryId: string;
+        activeFrom?: string | null;
+        type?: { technicalName: string } | null;
+    }>;
+}
+
+type TaxRates = Pick<OrderProduct, "taxRate" | "countryTaxRates">;
 
 type ShippingMethod = OrderReferences["shippingMethod"];
 type CheckoutReferences = Pick<OrderReferences, "languageId" | "currency">;
@@ -356,6 +369,7 @@ async function loadProducts(
     const ids = [...new Set(orders.flatMap((order) => order.items.map((item) => item.productId)))];
     const parents = await searchProducts(context, "id", ids);
     const variants = await searchProducts(context, "parentId", ids);
+    const taxes = await loadTaxes(context);
 
     const planned = new Map(context.blueprint.products.map((product) => [product.id, product]));
     const parentById = new Map(parents.map((row) => [row.id, row]));
@@ -375,12 +389,42 @@ async function loadProducts(
         if (item.variantIndex === undefined) {
             // The parent of variants cannot be bought
             if (children.length > 0) return undefined;
-            return toOrderProduct(parent, undefined, product, baseCurrencyId);
+            return toOrderProduct(parent, undefined, product, { baseCurrencyId, taxes });
         }
         const options = variantOptionsAt(product, item.variantIndex, maxVariants);
         const variant = options && findVariant(children, options);
-        return variant && toOrderProduct(parent, variant, product, baseCurrencyId);
+        return variant && toOrderProduct(parent, variant, product, { baseCurrencyId, taxes });
     };
+}
+
+/**
+ * Rates per tax, like Shopware's cart: a rule for the whole country beats the rate of the tax.
+ * Rules for single zip codes or states are ignored.
+ */
+async function loadTaxes(context: PostProcessorContext): Promise<Map<string, TaxRates>> {
+    const rows = await searchAllByFilter<TaxRow>(context, "tax", [], {
+        associations: { rules: { associations: { type: {} } } },
+        sort: BY_ID,
+    });
+    return new Map(
+        rows.map((row) => [
+            row.id,
+            { taxRate: row.taxRate, countryTaxRates: countryRates(row, Date.now()) },
+        ])
+    );
+}
+
+/** The latest active rule of a country wins */
+function countryRates({ rules }: TaxRow, now: number): Map<string, number> {
+    const activeSince = (activeFrom?: string | null): number =>
+        activeFrom ? new Date(activeFrom).getTime() : 0;
+    return new Map(
+        (rules ?? [])
+            .filter(({ type }) => type?.technicalName === "entire_country")
+            .filter(({ activeFrom }) => activeSince(activeFrom) <= now)
+            .sort((a, b) => activeSince(a.activeFrom) - activeSince(b.activeFrom))
+            .map(({ countryId, taxRate }) => [countryId, taxRate])
+    );
 }
 
 async function searchProducts(
@@ -389,10 +433,9 @@ async function searchProducts(
     ids: string[]
 ): Promise<ProductRow[]> {
     return searchAllByEqualsAny<ProductRow>(context, "product", field, ids, {
-        associations: { tax: {}, options: { associations: { group: {} } } },
+        associations: { options: { associations: { group: {} } } },
         includes: {
-            product: ["id", "parentId", "productNumber", "name", "price", "tax", "options"],
-            tax: ["taxRate"],
+            product: ["id", "parentId", "productNumber", "name", "price", "taxId", "options"],
             property_group_option: ["name", "group"],
             property_group: ["name"],
         },
@@ -433,18 +476,18 @@ function toOrderProduct(
     parent: ProductRow,
     variant: ProductRow | undefined,
     planned: BlueprintProduct,
-    baseCurrencyId: string
+    { baseCurrencyId, taxes }: { baseCurrencyId: string; taxes: ReadonlyMap<string, TaxRates> }
 ): OrderProduct | undefined {
     const row = variant ?? parent;
     const price = basePrice(row.price, baseCurrencyId) ?? basePrice(parent.price, baseCurrencyId);
-    const tax = row.tax ?? parent.tax;
+    const tax = taxes.get(row.taxId ?? parent.taxId ?? "");
     if (!price || !tax) return undefined;
     return {
         id: row.id,
         productNumber: row.productNumber,
         name: parent.name ?? planned.name,
         price,
-        taxRate: tax.taxRate,
+        ...tax,
         ...(variant && { parentId: parent.id, options: variantOptions(variant) }),
     };
 }

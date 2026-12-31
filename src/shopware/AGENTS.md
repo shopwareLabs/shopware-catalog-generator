@@ -162,6 +162,12 @@ Shopware. USD and the locale currencies fall back to the Storefront's default cu
 found. The lookups per locale run in parallel via `getLanguageId()`, `getSnippetSetId()` and
 `getCurrencyId()`.
 
+**Tax (`tax.ts`):** products get the shop's default tax (setting `core.tax.defaultTaxRate`, else the
+tax with the lowest position), and net prices are calculated from its rate. Never pick a tax by
+search order: shops also have reduced and 0% taxes. Demo orders use the rate of the shipping
+country when the tax has a rule for the whole country, like Shopware's cart. Rules for zip codes
+and states are ignored.
+
 **Payment methods, shipping methods and countries** (`checkout-assignments.ts`): a new SalesChannel
 gets every usable one that exists and is active in the shop. Nothing is created, and the defaults
 (`paymentMethodId`, `shippingMethodId`, `countryId`) still come from the Storefront.

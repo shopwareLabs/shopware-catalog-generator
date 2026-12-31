@@ -25,6 +25,7 @@ import type { Schemas } from "./admin-client.js";
 import type { SearchResult, SyncOperation } from "./api-types.js";
 import type { CheckoutAssignments } from "./checkout-assignments.js";
 import type { SalesChannelCloneSource } from "./client.js";
+import type { StandardTax } from "./tax.js";
 
 import {
     buildCustomFieldConfig,
@@ -54,6 +55,7 @@ import {
 } from "./checkout-assignments.js";
 import { ShopwareClient, toCloneSource } from "./client.js";
 import { DISABLE_INDEXING } from "./indexing.js";
+import { netFromGross } from "./tax.js";
 
 interface SalesChannelDomainPayload {
     id: string;
@@ -669,8 +671,8 @@ export class ShopwareHydrator extends ShopwareClient {
 
         const hasTieredProducts = products.some((p) => p.hasTieredPricing);
 
-        const [taxId, currencyId, deliveryTimeIds, ruleId, unitIds] = await Promise.all([
-            this.getStandardTaxId(),
+        const [tax, currencyId, deliveryTimeIds, ruleId, unitIds] = await Promise.all([
+            this.getStandardTax(),
             this.getDefaultCurrencyId(),
             this.getDeliveryTimeIds(),
             hasTieredProducts ? this.getAlwaysValidRuleId() : Promise.resolve(null),
@@ -684,7 +686,7 @@ export class ShopwareHydrator extends ShopwareClient {
         ]);
 
         const upload: ProductUploadContext = {
-            taxId,
+            tax,
             currencyId,
             deliveryTimeIds,
             ruleId,
@@ -765,7 +767,7 @@ export class ShopwareHydrator extends ShopwareClient {
             return false;
         }
 
-        const taxId = await this.getStandardTaxId();
+        const tax = await this.getStandardTax();
         const salesChannel = await this.getStandardSalesChannel(salesChannelName);
 
         let currencyId = salesChannel.currencyId;
@@ -790,12 +792,12 @@ export class ShopwareHydrator extends ShopwareClient {
                 name: p.name,
                 description: p.description,
                 stock: p.stock,
-                taxId: taxId,
+                taxId: tax.id,
                 price: [
                     {
                         currencyId: currencyId,
                         gross: p.price,
-                        net: p.price,
+                        net: netFromGross(p.price, tax.taxRate),
                         linked: true,
                     },
                 ],
@@ -1751,10 +1753,14 @@ interface DirectProductInput {
     ogDescription?: string;
 }
 
-/** Shop lookups shared by every product of one upload */
-interface ProductUploadContext {
-    taxId: string;
+/** What a price needs from the shop */
+interface PriceContext {
+    tax: StandardTax;
     currencyId: string;
+}
+
+/** Shop lookups shared by every product of one upload */
+interface ProductUploadContext extends PriceContext {
     deliveryTimeIds: string[];
     ruleId: string | null;
     unitIds: Map<string, string>;
@@ -1764,8 +1770,8 @@ interface ProductUploadContext {
 
 const roundPrice = (value: number): number => Math.round(value * 100) / 100;
 
-function linkedPrice(currencyId: string, gross: number): PricePayload {
-    return { currencyId, gross, net: gross, linked: true };
+function linkedPrice({ tax, currencyId }: PriceContext, gross: number): PricePayload {
+    return { currencyId, gross, net: netFromGross(gross, tax.taxRate), linked: true };
 }
 
 /**
@@ -1782,16 +1788,16 @@ function visibilityId(productId: string, salesChannelId: string): string {
  * style sends no regulation price, so the list price line shows.
  * Re-runs send the whole price, so a style change removes the old regulation price.
  */
-function productPrice(p: DirectProductInput, currencyId: string): PricePayload {
-    const price = linkedPrice(currencyId, p.price);
+function productPrice(p: DirectProductInput, context: PriceContext): PricePayload {
+    const price = linkedPrice(context, p.price);
     if (!p.hasSalesPrice || !p.salePercentage) return price;
 
     const listPrice = roundPrice(p.price / (1 - p.salePercentage));
-    const withListPrice = { ...price, listPrice: linkedPrice(currencyId, listPrice) };
+    const withListPrice = { ...price, listPrice: linkedPrice(context, listPrice) };
     if (p.salePriceStyle === "list-price") return withListPrice;
     return {
         ...withListPrice,
-        regulationPrice: linkedPrice(currencyId, roundPrice((p.price + listPrice) / 2)),
+        regulationPrice: linkedPrice(context, roundPrice((p.price + listPrice) / 2)),
     };
 }
 
@@ -1809,14 +1815,14 @@ const PRICE_TIERS: Array<{ quantityStart: number; quantityEnd?: number; factor: 
 function tieredPrices(
     p: DirectProductInput,
     ruleId: string,
-    currencyId: string
+    context: PriceContext
 ): TieredPricePayload[] {
     return PRICE_TIERS.map((tier, index) => ({
         id: p.id.slice(0, -1) + index.toString(16),
         ruleId,
         quantityStart: tier.quantityStart,
         ...(tier.quantityEnd !== undefined && { quantityEnd: tier.quantityEnd }),
-        price: [linkedPrice(currencyId, roundPrice(p.price * tier.factor))],
+        price: [linkedPrice(context, roundPrice(p.price * tier.factor))],
     }));
 }
 
@@ -1895,8 +1901,7 @@ function propertyAndTierFields(
 ): Partial<ProductSyncPayload> {
     return {
         ...(p.options?.length && { properties: p.options.map((option) => ({ id: option.id })) }),
-        ...(p.hasTieredPricing &&
-            ctx.ruleId && { prices: tieredPrices(p, ctx.ruleId, ctx.currencyId) }),
+        ...(p.hasTieredPricing && ctx.ruleId && { prices: tieredPrices(p, ctx.ruleId, ctx) }),
     };
 }
 
@@ -1910,8 +1915,8 @@ function buildDirectProductPayload(
         name: p.name,
         description: p.description,
         stock: p.stock,
-        taxId: ctx.taxId,
-        price: [productPrice(p, ctx.currencyId)],
+        taxId: ctx.tax.id,
+        price: [productPrice(p, ctx)],
         visibilities: [
             {
                 id: visibilityId(p.id, ctx.salesChannelId),

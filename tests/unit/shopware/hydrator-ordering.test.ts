@@ -210,7 +210,7 @@ function buildProductMockClient(opts: {
         async (operation: string, params: { body?: unknown; headers?: unknown }) => {
             opts.operations?.push(operation);
             if (operation.includes("search/tax")) {
-                return { data: { data: [{ id: "tax-standard" }], total: 1 } };
+                return { data: { data: [{ id: "tax-standard", taxRate: 19 }], total: 1 } };
             }
             if (operation.includes("search/currency")) {
                 return { data: { data: [{ id: "currency-usd", isoCode: "USD" }], total: 1 } };

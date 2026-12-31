@@ -395,9 +395,9 @@ export class MockApiHelpers implements ShopwareApi {
         return this.getCurrencyId("EUR");
     }
 
-    async getStandardTaxId(): Promise<string> {
+    async getStandardTax(): Promise<{ id: string; taxRate: number }> {
         this.calls.push({ method: "post", endpoint: "search/tax" });
-        return "tax-id-mock";
+        return { id: "tax-id-mock", taxRate: 19 };
     }
 
     async getSalesChannelByName(name: string): Promise<{

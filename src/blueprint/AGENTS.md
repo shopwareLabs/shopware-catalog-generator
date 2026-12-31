@@ -167,6 +167,7 @@ the variants are final, so older blueprints and templates get the data too. No A
   future and never older than its customer.
 - **States** come from `ORDER_STATE_COMBINATIONS` with a weight per order age. Cancelled orders have
   no promotion code, because Shopware counts them as redemptions.
+  A fixed discount (SAVE15) only goes to orders worth at least three times its amount.
 - **Order IDs** are a hash of the order's content (variants by their option names), not of its
   position. The upload skips existing orders, so other content must never reuse an ID. Stored
   orders keep their ID.

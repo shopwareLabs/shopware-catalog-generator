@@ -357,7 +357,7 @@ describe("ShopwareHydrator.hydrateEnvWithProductsDirect - full payload", () => {
         const price = (gross: number): PricePayload => ({
             currencyId: "eur-1",
             gross,
-            net: gross,
+            net: Math.round((gross / 1.19) * 100) / 100,
             linked: true,
         });
         expect(product).toEqual({

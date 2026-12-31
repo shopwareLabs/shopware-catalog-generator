@@ -214,6 +214,15 @@ describe("buildOrderPayload", () => {
         });
     });
 
+    test("uses the tax rate of the country the order is shipped to", () => {
+        const countryTaxRates = new Map([["country", 0]]);
+        const findProduct = (): OrderProduct => ({ ...simple, countryTaxRates });
+        const items = [{ productId: "simple", quantity: 1 }];
+        expect(
+            build({ items }, { references: { ...references, findProduct } }).price
+        ).toMatchObject({ positionPrice: 119, calculatedTaxes: [{ taxRate: 0, tax: 0 }] });
+    });
+
     test("percentage promotion as the last line", () => {
         const { lineItems, price } = build({ promotionCode: "WELCOME10" });
         expect(lineItems).toMatchObject([

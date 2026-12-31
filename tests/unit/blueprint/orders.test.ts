@@ -180,6 +180,13 @@ describe("planOrders", () => {
         expect(orders.some((order) => order.tags)).toBe(true);
     });
 
+    test("cheap orders get no fixed discount, they would be free", () => {
+        const cheap = products.map((product) => ({ ...product, price: 1 }));
+        const codes = plan({ products: cheap }).flatMap((order) => order.promotionCode ?? []);
+        expect(codes.length).toBeGreaterThan(10);
+        expect(codes).not.toContain("SAVE15");
+    });
+
     test("without customers the demo logins order", () => {
         const loginOrders = plan({ customers: [], count: 40 });
         expect(loginOrders).toHaveLength(40);

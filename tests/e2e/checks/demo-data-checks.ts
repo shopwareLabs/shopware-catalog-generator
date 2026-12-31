@@ -18,6 +18,7 @@ export interface OrderRow {
     id: string;
     orderNumber?: string | null;
     amountTotal: number;
+    currencyFactor: number;
     amountNet: number;
     positionPrice: number;
     shippingTotal: number;
@@ -121,7 +122,10 @@ const orders: FeatureCheck = {
     },
 };
 
-/** Shopware counts completed orders only. Fails when an order was not completed by a transition. */
+/**
+ * Shopware counts completed orders only and sums them in the default currency.
+ * Fails when an order was not completed by a transition.
+ */
 const customerTotals: FeatureCheck = {
     name: "customer-totals",
     async run(context): Promise<FeatureCheckOutcome> {
@@ -130,7 +134,7 @@ const customerTotals: FeatureCheck = {
         if (customers.length === 0 || planned.length === 0) return skip("no orders planned");
 
         const amounts = new Map(
-            (await findOrders(context)).map((row) => [row.id, row.amountTotal])
+            (await findOrders(context)).map((row) => [row.id, row.amountTotal / row.currencyFactor])
         );
         const expected = new Map<string, { count: number; total: number }>();
         for (const { id, customer, state } of planned) {

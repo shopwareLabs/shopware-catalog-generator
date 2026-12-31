@@ -11,6 +11,7 @@
 
 import type { ShopwareRequestContext } from "../utils/index.js";
 import type { AdminApiClient } from "./admin-client.js";
+import type { StandardTax, TaxRow } from "./tax.js";
 
 import {
     apiPost,
@@ -21,6 +22,7 @@ import {
     retryOnConnectionError,
     ShopwareApiError,
 } from "../utils/index.js";
+import { loadStandardTax, TAX_CONFIG_DOMAIN } from "./tax.js";
 
 /** POST endpoints that are safe to send again after a connection error (reads and sync upserts/deletes) */
 const REPEATABLE_POST_PREFIXES = ["search/", "search-ids/", "_action/sync"];
@@ -117,7 +119,7 @@ export interface ShopwareApi {
     uploadMedia(mediaId: string, file: Buffer, fileName: string, extension: string): Promise<void>;
     getCurrencyId(isoCode?: string): Promise<string>;
     getDefaultCurrencyId(): Promise<string>;
-    getStandardTaxId(): Promise<string>;
+    getStandardTax(): Promise<StandardTax>;
     getSalesChannelByName(name: string): Promise<{
         id: string;
         navigationCategoryId: string;
@@ -358,18 +360,12 @@ export class ShopwareApiHelpers implements ShopwareApi {
         return this.getCurrencyId("EUR");
     }
 
-    /**
-     * Get standard tax ID
-     */
-    async getStandardTaxId(): Promise<string> {
-        const results = await this.searchEntities<{ id: string }>("tax", [], {
-            limit: 1,
+    /** Default tax of the shop, see `loadStandardTax` */
+    async getStandardTax(): Promise<StandardTax> {
+        return loadStandardTax({
+            searchTaxes: () => this.searchEntities<TaxRow>("tax"),
+            readConfig: () => this.get(`_action/system-config?domain=${TAX_CONFIG_DOMAIN}`),
         });
-
-        if (!results[0]) {
-            throw new Error("No tax rate found");
-        }
-        return results[0].id;
     }
 
     /**

@@ -74,7 +74,7 @@ const productRow = {
     productNumber: "AI-1",
     name: "Shop name",
     price,
-    tax: { taxRate: 19 },
+    taxId: "standard",
 };
 
 const salesChannel = {
@@ -131,6 +131,7 @@ function shopApi(): MockApiHelpers {
     const api = new MockApiHelpers();
     api.mockSearchResponse("sales-channel", [salesChannel]);
     api.mockSearchResponse("state-machine-state", stateRows());
+    api.mockSearchResponse("tax", [{ id: "standard", taxRate: 19 }]);
     api.mockSearchResponse("customer", [customer()]);
     api.mockSearchResponseSequence("product", [[productRow], []]);
     api.getDefaultCurrencyId = async () => "eur";

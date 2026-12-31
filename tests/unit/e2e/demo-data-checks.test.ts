@@ -43,6 +43,7 @@ function orderRow(overrides: Partial<OrderRow> = {}): OrderRow {
         orderNumber: "DEMO-1",
         amountTotal: 25,
         amountNet: 21,
+        currencyFactor: 1,
         positionPrice: 20,
         shippingTotal: 5,
         taxStatus: "gross",
@@ -134,6 +135,13 @@ describe("demo data checks", () => {
         const empty = [{ id: "c1", orderCount: 0, orderTotalAmount: 0 }];
         const bad = await runCheck("customer-totals", planned, { orders, customers: empty });
         expect(bad.status).toBe("fail");
+    });
+
+    test("customer-totals converts the orders to the default currency", async () => {
+        const orders = [orderRow({ currencyFactor: 1.25 })];
+        const customers = [{ id: "c1", orderCount: 1, orderTotalAmount: 20 }];
+        const result = await runCheck("customer-totals", [plannedOrder()], { orders, customers });
+        expect(result.status).toBe("pass");
     });
 
     test("orders and customer-totals are skipped without planned orders", async () => {

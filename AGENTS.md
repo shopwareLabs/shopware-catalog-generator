@@ -45,6 +45,7 @@ src/
 │   ├── export.ts             # Export/sync existing data + getExistingPropertyGroups
 │   ├── storefront-check.ts   # Storefront domain checks (expects HTTP 200, injectable fetch)
 │   ├── checkout-assignments.ts # Payment methods, shipping methods and countries of a generated SalesChannel
+│   ├── tax.ts                # loadStandardTax (shop's default tax), netFromGross
 │   ├── indexing.ts           # reindexShop: the shop's indexers synchronously after the processors
 │   ├── version.ts            # Shopware version + feature flag detection, supports(feature)
 │   ├── languages.ts          # SalesChannel languages, locale → translation file matching

@@ -48,6 +48,8 @@ export interface OrderProduct {
     name: string;
     price: NetGrossPrice;
     taxRate: number;
+    /** Other rates of the tax, per country the order is shipped to */
+    countryTaxRates?: ReadonlyMap<string, number>;
     /** Only for variants */
     parentId?: string;
     options?: VariantOption[];
@@ -140,7 +142,7 @@ export function buildOrderPayload(order: BlueprintOrder, options: OrderPayloadOp
 
     const orderLines = order.items.map((item) => resolveLine(order, item, references));
     const promotion = resolvePromotion(order, references);
-    const prices = calculatePrices(orderLines, promotion, buyer.taxState, references);
+    const prices = calculatePrices(orderLines, promotion, buyer, references);
     const lines = priceLines(order, orderLines, prices);
     const date = resolveOrderDate(order, options.now);
 
@@ -222,7 +224,7 @@ function resolvePromotion(
 function calculatePrices(
     lines: readonly OrderLine[],
     promotion: ResolvedPromotion | undefined,
-    taxState: TaxState,
+    { taxState, shippingAddress: { countryId } }: OrderBuyer,
     { currency, shippingMethod }: OrderReferences
 ): OrderPrices {
     return calculateOrderPrices({
@@ -230,7 +232,7 @@ function calculatePrices(
         items: lines.map(({ product, quantity }) => ({
             unitPrice: product.price[taxState] * currency.factor,
             quantity,
-            taxRate: product.taxRate,
+            taxRate: product.countryTaxRates?.get(countryId) ?? product.taxRate,
         })),
         shippingPrice: shippingMethod.price[taxState] * currency.factor,
         discount: promotion && orderDiscount(promotion.definition, currency.factor),

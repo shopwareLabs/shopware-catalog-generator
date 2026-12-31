@@ -5,7 +5,7 @@
  * prices, names or Shopware IDs, and all dates are relative to the upload.
  */
 
-import type { OrderAge, OrderStateCombination } from "../fixtures/index.js";
+import type { OrderAge, OrderStateCombination, PromotionDefinition } from "../fixtures/index.js";
 import type {
     BlueprintCustomer,
     BlueprintOrder,
@@ -43,6 +43,7 @@ const TODAY_SHARE = 0.02;
 const MAX_GUARANTEED_TODAY = 10;
 const MAX_GUEST_ORDER_SHARE = 0.5;
 const PROMOTION_SHARE = 0.15;
+const MIN_VALUE_PER_FIXED_DISCOUNT = 3;
 const CUSTOMER_COMMENT_SHARE = 0.12;
 const INTERNAL_COMMENT_SHARE = 0.1;
 const TAG_SHARE = 0.15;
@@ -88,7 +89,7 @@ export interface OrderPlanInput {
 export function planOrders(input: OrderPlanInput): BlueprintOrder[] {
     const random = createSeededRandom(`demo-orders:${input.storeName}`);
     const pickItems = createItemPicker(input.products, input.maxVariants, random);
-    const planDetails = createDetailPlanner(pickItems, random);
+    const planDetails = createDetailPlanner(pickItems, input.products, random);
 
     const drafts: OrderDraft[] = [];
     for (const slot of planSlots(input.customers, input.count, random)) {
@@ -251,27 +252,34 @@ function createBuyerPicker(
 
 function createDetailPlanner(
     pickItems: ItemPicker,
+    products: readonly BlueprintProduct[],
     random: Random
 ): (slot: OrderSlot) => OrderDraft {
     const pickStates = createStatePicker(random);
     const pickHour = createWeightedPicker(ORDER_HOUR_WEIGHTS, random);
     const pickItemCount = createWeightedPicker(ITEM_COUNT_WEIGHTS, random);
 
+    const prices = new Map(products.map(({ id, price }) => [id, price]));
+    const valueOf = (items: readonly BlueprintOrderItem[]): number =>
+        items.reduce((sum, item) => sum + (prices.get(item.productId) ?? 0) * item.quantity, 0);
+
     return ({ buyer, daysAgo }) => {
         const { state, paymentState, deliveryState } = pickStates(orderAge(daysAgo));
+        const minuteOfDay = pickHour() * 60 + Math.floor(random() * 60);
+        const items = pickItems({
+            items: 1 + pickItemCount(),
+            maxExtraSteps: buyer.business ? 5 : 2,
+            reserve: state !== "cancelled",
+        });
         return {
             customer: buyer.ref,
             daysAgo,
-            minuteOfDay: pickHour() * 60 + Math.floor(random() * 60),
+            minuteOfDay,
             state,
             paymentState,
             deliveryState,
-            items: pickItems({
-                items: 1 + pickItemCount(),
-                maxExtraSteps: buyer.business ? 5 : 2,
-                reserve: state !== "cancelled",
-            }),
-            ...planExtras(state, random),
+            items,
+            ...planExtras(state, valueOf(items), random),
         };
     };
 }
@@ -295,11 +303,19 @@ type OrderExtras = Pick<
     "promotionCode" | "customerComment" | "internalComment" | "tags"
 >;
 
+/** A fixed discount only on orders worth clearly more, else the order would be free */
+function promotionsFor(itemValue: number): PromotionDefinition[] {
+    return PROMOTIONS.filter(
+        ({ discountType, discountValue }) =>
+            discountType !== "absolute" || itemValue >= discountValue * MIN_VALUE_PER_FIXED_DISCOUNT
+    );
+}
+
 /** No promotion for cancelled orders: Shopware counts them as redemptions of the code */
-function planExtras(state: OrderState, random: Random): OrderExtras {
+function planExtras(state: OrderState, itemValue: number, random: Random): OrderExtras {
     const extras: OrderExtras = {};
     if (state !== "cancelled" && random() < PROMOTION_SHARE) {
-        extras.promotionCode = seededPick(PROMOTIONS, random).code;
+        extras.promotionCode = seededPick(promotionsFor(itemValue), random).code;
     }
     if (random() < CUSTOMER_COMMENT_SHARE) {
         extras.customerComment = seededPick(CUSTOMER_COMMENTS, random);
