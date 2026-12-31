@@ -35,8 +35,8 @@ Orders give the most value, but need 1 and 2 first. Item 9 gets its own plan.
 
 ## Research (verified 2026-12-25)
 
-Read in the code of this repo and of Shopware 6.6, 6.7, 6.8 and trunk. Nothing was run against a
-shop yet; points that need a run are listed under [Check on a lane first](#check-on-a-lane-first).
+Read in the code of this repo and of Shopware 6.6, 6.7, 6.8 and trunk. What was run against a shop
+is listed under [Lane check results](#lane-check-results).
 
 **Today**
 
@@ -133,6 +133,7 @@ Rules for the `orders` processor:
   next real order continues where it was. Document numbers work the same way.
 - One completed order per customer is inserted as "in progress" and then completed with
   `sendMail: false`. That makes Shopware calculate the customer's order count and total.
+- Every write sends `sw-skip-trigger-flow: 1`, so no mail is sent and no flow runs.
 - Dates are resolved from `daysAgo` on the first upload and are not changed by later runs.
 - Alternative considered: `_proxy-order` lets Shopware calculate prices, but needs several calls per
   order and a date change afterwards.
@@ -176,18 +177,47 @@ and customer totals must then be back at their values from before the orders.
 
 Not restorable: internal auto-increment counters of the database. They are not visible to users.
 
-## Check on a lane first
+## Lane check results
 
-A small script on 6.6 and trunk, before the implementation. The results go into this file.
+Run on 2026-12-31 with a script on 6.6 (dev build) and trunk (6.7 dev build). Both behave the same
+unless noted. "Source" marks points read in the code or git tags, not run.
 
-- [ ] Deleting an order gives back stock and `sales`, and lowers the promotion usage. The code says
-      so, but it was not run.
-- [ ] Creating a document stores a second version of the order. Is it gone after the order is
-      deleted, or does it still block the SalesChannel?
-- [ ] `state_machine_history` rows can be deleted through the API.
-- [ ] `documentNumber` is respected for all four document types.
-- [ ] One transition per customer fills order count and total.
-- [ ] No mail is sent and no flow runs unexpectedly during the import.
+**Creating**
+
+- Orders in their final state, with past dates and `DEMO-` numbers, are accepted for gross and net.
+- An insert lowers stock and raises `sales` once. Orders inserted as cancelled leave both alone, but
+  still count as a promotion redemption.
+- Sending an existing order again with a `stateId` rejects the whole sync, so existing orders are
+  skipped.
+- An order with a promotion but without `orderCustomer` returns a 500 and **is stored anyway**.
+- Orders inserted as completed do not fill the customer's order count and total. The `complete`
+  transition does. It works from "in progress", not from "open".
+- A customer sync sends a sign-up mail per customer. The header `sw-skip-trigger-flow: 1` stops mails
+  and flows. `sendMail: false` on a transition only stops the mail, flows still run.
+
+**Documents (PR 2)**
+
+- `documentNumber` is respected for all four types, and the number ranges do not move.
+- Errors come back as HTTP 200 with an `errors` object.
+- A credit note needs a credit line item. On trunk that item must be added after the invoice was
+  created (source: since 6.7.10.0).
+- Each PDF creates two private media files. They cannot be searched in the API, so their IDs have to
+  be read from the document before it is deleted. Trunk deletes them with the document, 6.6 does not.
+- Invoices and delivery notes each store a version of the order. It **survives** the deletion of the
+  document and the order, and blocks the SalesChannel. `POST _action/version/{versionId}/order/{id}`
+  removes it once no document is attached. Before 6.6.10.33 and 6.7.16.0 this may leave commit rows
+  behind (source). Test one older release before documents are created by default there.
+
+**Deleting**
+
+- Deleting orders gives back stock, `sales`, promotion usage and customer totals.
+- `state_machine_history` rows stay, but can be found by `referencedId` (order, delivery and
+  transaction IDs) and deleted through sync.
+- The SalesChannel can be deleted once customers, orders and order versions are gone.
+- Order: storno and credit notes, other documents, their media, order versions, orders, state
+  history, customers, SalesChannel.
+- Not removed by Shopware: rows in `product_keyword_dictionary` after products are deleted. This
+  is existing behaviour of every product, not of the demo data.
 
 If something cannot be cleaned up, it is not created by default.
 
