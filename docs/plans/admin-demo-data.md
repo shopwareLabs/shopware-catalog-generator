@@ -1,6 +1,6 @@
 # Plan: Demo data for the administration (customers, orders and more)
 
-Status: planned (2026-12-25)
+Status: PR 1 (SalesChannel basics, customers, orders, cleanup) done on 2026-12-31, PR 2 open
 
 ## Goal
 
