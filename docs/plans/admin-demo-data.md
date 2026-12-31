@@ -236,25 +236,46 @@ If something cannot be cleaned up, it is not created by default.
 Required before a PR is opened, on 6.6, 6.7, 6.8 and trunk, one lane after the other: generate a
 throwaway store, check it, clean it up, run the clean state check.
 
-In the administration, with the browser (chrome-devtools MCP):
+In the administration, in a real browser (Chromium driven by Playwright):
 
-- [ ] Dashboard: order count and turnover are shown, today's orders are listed
-- [ ] Order list: numbers, customers, dates, amounts and all three states are filled; filters work
-- [ ] Open at least five orders: gross customer, net B2B customer, promotion, variant, cancelled.
+- [x] Dashboard: order count and turnover are shown, today's orders are listed
+- [x] Order list: numbers, customers, dates, amounts and all three states are filled; filters work
+- [x] Open at least five orders: gross customer, net B2B customer, promotion, variant, cancelled.
       Line items, taxes, shipping costs and total add up; addresses, payment and shipping method,
       comments and tags are shown
-- [ ] Change the state of one order and edit and save another one, without errors
-- [ ] Customer list and detail: group, addresses, order count, total and the customer's orders
-- [ ] No errors in the browser console or failed requests on these pages
+- [x] Change the state of one order and edit and save another one, without errors
+- [x] Customer list and detail: group, addresses, order count, total and the customer's orders
+- [x] No errors in the browser console or failed requests on these pages
 
 In the storefront:
 
-- [ ] Log in as a demo customer: the order history shows the orders, one opens correctly
-- [ ] Place a real order: checkout offers the assigned payment and shipping methods, and the order
+- [x] Log in as a demo customer: the order history shows the orders, one opens correctly
+- [x] Place a real order: checkout offers the assigned payment and shipping methods, and the order
       number continues the shop's own number range
 
 The amounts of the opened orders are also compared with the Admin API. After the cleanup, the order
 and customer lists no longer show anything from the store.
+
+### Results (2026-12-31)
+
+Done on 6.6, 6.7, 6.8 and trunk with a throwaway store of 90 products, 50 customers and 273 orders.
+The other 27 planned orders belong to demo logins that already existed in another store.
+
+- **Drafts:** opening an order in the administration stores a draft version of it. The cleanup finds
+  these through the version commits and deletes them too.
+- **Customer totals:** on 6.6 and 6.8 Shopware leaves old totals behind when the orders of one
+  customer are deleted in several requests. All orders of a customer now go in one batch.
+- **Email in use:** one planned email that another account has made Shopware reject all customers of
+  the request (seen on 6.8). Only that customer is left out now.
+- **What stays after a full cleanup:** logs, tokens, version commits, number ranges moved on by orders
+  and documents created by hand, and property groups without `--props` / `--unused-props`.
+
+Known limits:
+
+- On the 6.6 lane (1.5 million products) `generate` ends with an error in `translations`, because PHP
+  runs out of memory. Customers and orders are complete there.
+- A product feed that somebody creates by hand with a domain of the store has to be deleted by hand
+  first. Shopware does not delete a domain that a feed uses.
 
 ## Delivery
 
