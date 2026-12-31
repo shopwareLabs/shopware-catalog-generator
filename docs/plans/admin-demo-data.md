@@ -201,6 +201,31 @@ If something cannot be cleaned up, it is not created by default.
 - **Lanes:** 6.6, 6.7, 6.8 and trunk. Look at the dashboard, order list, order detail and customer
   detail in the browser.
 
+## Acceptance on real lanes
+
+Required before a PR is opened, on 6.6, 6.7, 6.8 and trunk, one lane after the other: generate a
+throwaway store, check it, clean it up, run the clean state check.
+
+In the administration, with the browser (chrome-devtools MCP):
+
+- [ ] Dashboard: order count and turnover are shown, today's orders are listed
+- [ ] Order list: numbers, customers, dates, amounts and all three states are filled; filters work
+- [ ] Open at least five orders: gross customer, net B2B customer, promotion, variant, cancelled.
+      Line items, taxes, shipping costs and total add up; addresses, payment and shipping method,
+      comments and tags are shown
+- [ ] Change the state of one order and edit and save another one, without errors
+- [ ] Customer list and detail: group, addresses, order count, total and the customer's orders
+- [ ] No errors in the browser console or failed requests on these pages
+
+In the storefront:
+
+- [ ] Log in as a demo customer: the order history shows the orders, one opens correctly
+- [ ] Place a real order: checkout offers the assigned payment and shipping methods, and the order
+      number continues the shop's own number range
+
+The amounts of the opened orders are also compared with the Admin API. After the cleanup, the order
+and customer lists no longer show anything from the store.
+
 ## Delivery
 
 1. **PR 1:** lane checks, then SalesChannel basics, customers and orders, with cleanup and the clean
