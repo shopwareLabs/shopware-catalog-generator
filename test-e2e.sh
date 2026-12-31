@@ -432,24 +432,8 @@ trap cleanup EXIT
 if [ -n "$CLEANUP_ONLY" ]; then
     echo "Running cleanup for $CLEANUP_ONLY..."
 
-    # Cleanup CMS processors first (reverse order)
-    echo "  Cleaning up CMS processors..."
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=cms-testing || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=cms-text,cms-images,cms-video,cms-text-images,cms-commerce,cms-form || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=cms-home || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=images || true
-
-    # Cleanup digital product, cross-selling, orders, customers, promotions, theme
-    echo "  Cleaning up digital product, cross-selling, orders, customers, promotions, theme..."
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=digital-product || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=cross-selling || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=orders,customers || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=promotions || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=theme || true
-
-    # Cleanup SalesChannel and data
-    echo "  Cleaning up SalesChannel..."
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --delete || echo "Cleanup skipped (nothing to clean)"
+    # Every processor cleanup, then products, categories, orders, customers and the SalesChannel
+    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --full --delete || echo "Cleanup incomplete, see the errors above"
 
     # Safely remove property groups no longer used by any product
     echo "  Cleaning up unused property groups..."
