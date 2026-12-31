@@ -6,14 +6,17 @@ import { ShopwareApiHelpers } from "../../../src/shopware/api-helpers.js";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
-/** Local server that records the `indexing-behavior` header of every request by path */
-function startRecordingServer(): { server: ReturnType<typeof Bun.serve>; seen: string[] } {
+/** Local server that records one header of every request by path */
+function startRecordingServer(header = "indexing-behavior"): {
+    server: ReturnType<typeof Bun.serve>;
+    seen: string[];
+} {
     const seen: string[] = [];
     const server = Bun.serve({
         port: 0,
         fetch(request) {
             const path = new URL(request.url).pathname;
-            seen.push(`${path} ${request.headers.get("indexing-behavior") ?? "-"}`);
+            seen.push(`${path} ${request.headers.get(header) ?? "-"}`);
             return Response.json({ data: [] });
         },
     });
@@ -28,7 +31,7 @@ function createApi(baseURL: string): ShopwareApiHelpers {
     return new ShopwareApiHelpers(client, baseURL);
 }
 
-describe("ShopwareApiHelpers sync indexing", () => {
+describe("ShopwareApiHelpers write headers", () => {
     let server: ReturnType<typeof Bun.serve> | undefined;
 
     afterEach(() => {
@@ -55,6 +58,24 @@ describe("ShopwareApiHelpers sync indexing", () => {
             "/api/search/product -",
             "/api/_action/indexing/product.indexer -",
             "/api/_action/sync -",
+        ]);
+    });
+
+    test("sends the skip-flow header only for calls that ask for it", async () => {
+        const started = startRecordingServer("sw-skip-trigger-flow");
+        server = started.server;
+        const api = createApi(started.server.url.origin);
+
+        await api.syncEntities({}, { skipFlows: true });
+        await api.syncEntities({});
+        await api.post("_action/order/1/state/process", { sendMail: false }, { skipFlows: true });
+        await api.post("_action/order/1/state/complete", {});
+
+        expect(started.seen).toEqual([
+            "/api/_action/sync 1",
+            "/api/_action/sync -",
+            "/api/_action/order/1/state/process 1",
+            "/api/_action/order/1/state/complete -",
         ]);
     });
 });

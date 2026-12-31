@@ -2,6 +2,7 @@
  * Small helpers shared by the post-processors
  */
 
+import type { WriteOptions } from "../shopware/api-helpers.js";
 import type { BlueprintProduct, ProductMetadata } from "../types/index.js";
 import type { PostProcessorContext } from "./index.js";
 
@@ -33,7 +34,7 @@ export interface SyncResult {
     errorText?: string;
 }
 
-export interface SyncRetryOptions {
+export interface SyncRetryOptions extends WriteOptions {
     attempts?: number;
     /** Delay before the first retry, doubled for each further retry */
     baseDelayMs?: number;
@@ -48,11 +49,11 @@ export async function syncWithRetry(
     context: PostProcessorContext,
     operationName: string,
     payload: unknown,
-    { attempts = 3, baseDelayMs = 500 }: SyncRetryOptions = {}
+    { attempts = 3, baseDelayMs = 500, skipFlows }: SyncRetryOptions = {}
 ): Promise<SyncResult> {
     let delayMs = baseDelayMs;
     for (let attempt = 1; ; attempt++) {
-        const result = await trySync(context, payload);
+        const result = await trySync(context, payload, { skipFlows });
         const retry = !result.ok && attempt < attempts;
         if (!retry || !isTransientShopwareSyncError(result.errorText ?? "")) return result;
 
@@ -65,9 +66,13 @@ export async function syncWithRetry(
     }
 }
 
-async function trySync(context: PostProcessorContext, payload: unknown): Promise<SyncResult> {
+async function trySync(
+    context: PostProcessorContext,
+    payload: unknown,
+    options: WriteOptions
+): Promise<SyncResult> {
     try {
-        const response = await apiPost(context, "_action/sync", payload);
+        const response = await apiPost(context, "_action/sync", payload, options);
         if (response.ok) return { ok: true, status: response.status };
         return { ok: false, status: response.status, errorText: await response.text() };
     } catch (error) {
@@ -77,6 +82,11 @@ async function trySync(context: PostProcessorContext, payload: unknown): Promise
 
 /** Rows per `_action/sync` request for bulk writes */
 export const SYNC_CHUNK_SIZE = 250;
+
+export interface ChunkedSyncOptions extends WriteOptions {
+    /** Rows per request (default SYNC_CHUNK_SIZE) */
+    chunkSize?: number;
+}
 
 export interface ChunkedSyncResult {
     /** Rows in chunks Shopware accepted */
@@ -98,14 +108,17 @@ export async function syncInChunks(
     entity: string,
     action: "upsert" | "delete",
     rows: Array<Record<string, unknown>>,
-    chunkSize: number = SYNC_CHUNK_SIZE
+    { chunkSize = SYNC_CHUNK_SIZE, skipFlows }: ChunkedSyncOptions = {}
 ): Promise<ChunkedSyncResult> {
     const result: ChunkedSyncResult = { written: 0, errors: [], failedRows: [] };
     for (let start = 0; start < rows.length; start += chunkSize) {
         const payload = rows.slice(start, start + chunkSize);
-        const sync = await syncWithRetry(context, operationName, {
-            [operationName]: { entity, action, payload },
-        });
+        const sync = await syncWithRetry(
+            context,
+            operationName,
+            { [operationName]: { entity, action, payload } },
+            { skipFlows }
+        );
         if (sync.ok) {
             result.written += payload.length;
             continue;

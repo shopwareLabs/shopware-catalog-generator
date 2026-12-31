@@ -54,6 +54,10 @@ const products = await api.searchEntities("product", filters, { limit: 100 });
 // Sync
 await api.syncEntities({ operation: { entity: "product", action: "upsert", payload: [...] }});
 
+// Without flows and their mails (sw-skip-trigger-flow: 1), per call, for syncs and other POST actions
+await api.syncEntities(operations, { skipFlows: true });
+await api.post(`_action/order/${id}/state/process`, body, { skipFlows: true });
+
 // Delete
 await api.deleteEntities("product_review", ids);
 

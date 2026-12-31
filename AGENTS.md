@@ -125,14 +125,18 @@ src/
 │   │   ├── price-display-category.ts # Testing > Products > Price display listing
 │   │   └── testing-processor.ts # Orchestrator (Testing hierarchy)
 │   ├── cross-selling-processor.ts # Category-based cross-selling
-│   ├── customer-processor.ts     # Demo customer accounts with B2B group
+│   ├── customer-processor.ts     # Demo logins + planned customers, B2B group, cleanup
+│   ├── planned-customers.ts  # Upload blueprint.customers, find our customers in Shopware
+│   ├── demo-tags.ts          # Create and clean up tags of demo customers and orders
 │   ├── digital-product-processor.ts # Digital product with download
 │   ├── media-product-processor.ts # Media Showcase product (3D models + videos)
 │   ├── image-processor.ts    # Multi-view product image generation
 │   ├── category-image-processor.ts # Category banner images
 │   ├── image-utils.ts        # Shared image utilities
 │   ├── shared-product-images.ts # Link source images to scale copies in bulk (imageSourceId)
-│   ├── processor-utils.ts    # errorMessage, syncWithRetry (deadlocks), syncInChunks (250 rows per sync)
+│   ├── processor-utils.ts    # errorMessage, syncWithRetry (deadlocks), syncInChunks (250 rows per sync), skipFlows
+│   ├── order-prices.ts       # calculateOrderPrices: order amounts like Shopware's cart (pure)
+│   ├── order-payload.ts      # buildOrderPayload: sync row of a demo order (pure)
 │   ├── manufacturer-processor.ts # Fictional manufacturer creation
 │   ├── promotion-processor.ts # Demo promotion codes (WELCOME10, SUMMER20, SAVE15, FREESHIP)
 │   ├── variant-processor.ts  # Variant product creation
@@ -198,7 +202,7 @@ src/
 │   ├── image-format.ts       # detectImageFormat (magic bytes → extension + mime type)
 │   ├── image-prompt.ts       # withFictionalBranding (no real trademarks in images)
 │   ├── generator-version.ts  # getGeneratorInfo (package.json version + git commit)
-│   ├── uuid.ts               # UUID generation, deterministicUUID(seed), productNumberFor (AI-XXXXXXXXXX)
+│   ├── uuid.ts               # UUID generation, deterministicUUID(seed), productNumberFor (AI-XXXXXXXXXX), orderNumberFor (DEMO-XXXXXXXXXX)
 │   ├── seeded-random.ts      # Deterministic PRNG (stable reviews, demo customers and orders), weighted picker
 │   ├── arrays.ts             # Array utilities (randomPick, etc.)
 │   ├── shopware-request.ts   # Shopware API request helpers
@@ -571,7 +575,7 @@ interface PostProcessorOptions {
 | `cms-form`         | Form elements demo page                          | none                                                                           |
 | `cms-footer-pages` | Shared footer and legal pages                    | none                                                                           |
 | `cross-selling`    | Category-based cross-selling via product streams | none                                                                           |
-| `customers`        | Demo customer accounts with B2B group            | none                                                                           |
+| `customers`        | Demo logins, planned customers, B2B group        | none                                                                           |
 | `images`           | Upload pre-generated product/category images     | none                                                                           |
 | `manufacturers`    | Fictional manufacturer creation                  | none                                                                           |
 | `promotions`       | Tiered pricing and promotion codes               | none                                                                           |

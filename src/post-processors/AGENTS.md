@@ -100,6 +100,17 @@ slice 6/25 (slices 1-5 skipped)" is logged. Every slice gets the whole selection
 `activeProcessors`, also when it runs only the per-product ones. `productMetadata(context, product)` (`processor-utils.ts`)
 reads the file and falls back to the blueprint metadata.
 
+## Demo orders (`order-prices.ts`, `order-payload.ts`)
+
+Pure functions without API calls:
+
+- `calculateOrderPrices()` mirrors Shopware's cart (gross and net, several tax rates, promotion,
+  shipping), because the administration recalculates an order when it is saved. Free shipping is a
+  second delivery with negative costs plus a promotion line of 0, as in Shopware.
+- `buildOrderPayload(order, options)` returns the `_action/sync` row. Everything from the shop comes
+  in as `OrderReferences`. All row IDs derive from the order ID. It throws when the customer or a
+  product is missing, so the caller can skip that order.
+
 ## Available Processors
 
 | Processor        | Name               | Dependencies                                                                                                         | Has Cleanup | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -261,6 +272,35 @@ errorText }`. Used by the image, manufacturer and variant processors.
 `SYNC_CHUNK_SIZE` (250), one after another, each through `syncWithRetry`. A failed chunk is an
 error message (`rows 251-500 of 1200`), the other chunks are still written. Use it instead of
 one sync per product: at 10k products the request overhead alone is ~70 ms × 10k.
+
+Both take `skipFlows: true` in their options (`syncInChunks(..., { chunkSize, skipFlows })`), which sends
+`sw-skip-trigger-flow: 1`. Use it for customers and orders: Shopware starts a flow (and its mails) for every
+customer written over the Admin API. `api.post(endpoint, body, { skipFlows: true })` does the same for
+other actions, such as order state transitions. It is off by default.
+
+### Demo tags (`demo-tags.ts`)
+
+Shared by processors that tag customers or orders.
+
+- `ensureDemoTags(context, names)` returns name → tag ID. A tag of the shop with the same name is
+  reused, missing ones are created with a deterministic ID (`demoTagId(name)`).
+- `deleteUnusedDemoTags(context, names, { entity, ids })` deletes only tags with one of our IDs that
+  nothing else has (products, media, categories, customers, orders, shipping methods, newsletter
+  recipients, landing pages, rules). `ids` are the customers or orders this cleanup removes; they
+  do not count as users. In a dry run it only counts.
+
+### Demo customers (`customer-processor.ts`, `planned-customers.ts`)
+
+`customers` creates the demo logins from `src/fixtures/demo-customers.ts` and the planned customers of
+`blueprint.customers`. Existing planned customers are skipped, not overwritten.
+
+- Customer numbers are `DEMO-{STORE}-{1001 + index}`, outside the shop's number range.
+- `createdAt` and `firstLogin` are the sign-up date (`resolveSignUpDate`), `lastLogin` is a seeded date since
+  then. Guests get no `lastLogin` and no password.
+- The password is hashed once locally (bcrypt, `$2y$`), so Shopware does not hash it per customer.
+- Cleanup deletes customers of this SalesChannel that have a demo login email, our number prefix or a
+  planned ID, so it works without a cached blueprint. Other customers stay, and the B2B group stays
+  while one of them is in it.
 
 ## Using API Helpers
 

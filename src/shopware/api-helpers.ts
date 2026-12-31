@@ -66,6 +66,15 @@ const SESSION_REFRESH_MARGIN_MS = 60_000;
 /** Rows per delete sync in deleteEntities (a 500k-row delete failed with a 500) */
 const DELETE_CHUNK_SIZE = 1000;
 
+/** Options of one write request (POST) */
+export interface WriteOptions {
+    /**
+     * Send `sw-skip-trigger-flow: 1`: Shopware runs no flow for this request, so it sends no
+     * mails either (a plain customer sync sends one sign-up mail per customer).
+     */
+    skipFlows?: boolean;
+}
+
 /** Token getter function type */
 export type TokenGetter = () => Promise<string>;
 
@@ -101,7 +110,7 @@ export interface ShopwareApi {
         name: string,
         additionalFilters?: ShopwareFilter[]
     ): Promise<string | null>;
-    syncEntities(operations: Record<string, SyncOperation>): Promise<void>;
+    syncEntities(operations: Record<string, SyncOperation>, options?: WriteOptions): Promise<void>;
     upsertEntity(entity: string, payload: Record<string, unknown>): Promise<void>;
     deleteEntity(entity: string, id: string): Promise<boolean>;
     deleteEntities(entity: string, ids: string[]): Promise<void>;
@@ -120,7 +129,7 @@ export interface ShopwareApi {
     findCategoryByName(name: string, parentId: string): Promise<string | null>;
     findLandingPageByName(name: string): Promise<string | null>;
     generateAccessKey(): string;
-    post<T = unknown>(endpoint: string, body?: unknown): Promise<T>;
+    post<T = unknown>(endpoint: string, body?: unknown, options?: WriteOptions): Promise<T>;
     postRaw(endpoint: string, body: Buffer, headers: Record<string, string>): Promise<void>;
     get<T = unknown>(endpoint: string): Promise<T>;
     httpDelete(endpoint: string): Promise<void>;
@@ -251,8 +260,11 @@ export class ShopwareApiHelpers implements ShopwareApi {
     /**
      * Batch sync entities (create/update/delete)
      */
-    async syncEntities(operations: Record<string, SyncOperation>): Promise<void> {
-        await this.post("_action/sync", operations);
+    async syncEntities(
+        operations: Record<string, SyncOperation>,
+        options: WriteOptions = {}
+    ): Promise<void> {
+        await this.post("_action/sync", operations, options);
     }
 
     /**
@@ -466,11 +478,15 @@ export class ShopwareApiHelpers implements ShopwareApi {
     /**
      * Make a POST request to the API
      */
-    async post<T = unknown>(endpoint: string, body?: unknown): Promise<T> {
+    async post<T = unknown>(
+        endpoint: string,
+        body?: unknown,
+        options: WriteOptions = {}
+    ): Promise<T> {
         const response = await this.send(
             "POST",
             endpoint,
-            this.postHeaders(endpoint),
+            this.postHeaders(endpoint, options),
             body ? JSON.stringify(body) : undefined,
             REPEATABLE_POST_PREFIXES.some((prefix) => endpoint.startsWith(prefix))
         );
@@ -490,8 +506,12 @@ export class ShopwareApiHelpers implements ShopwareApi {
         return (await response.text()) as T;
     }
 
-    private postHeaders(endpoint: string): Record<string, string> {
-        const headers = { "Content-Type": "application/json", Accept: "application/json" };
+    private postHeaders(endpoint: string, options: WriteOptions): Record<string, string> {
+        const headers = {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            ...(options.skipFlows && { "sw-skip-trigger-flow": "1" }),
+        };
         if (!this.syncIndexing || !endpoint.startsWith("_action/sync")) return headers;
         return { ...headers, "indexing-behavior": this.syncIndexing };
     }
@@ -670,6 +690,8 @@ export class ShopwareApiHelpers implements ShopwareApi {
 interface SearchAllOptions {
     includes?: Record<string, string[]>;
     associations?: Record<string, unknown>;
+    /** Needed for stable pages when the result has more than one page */
+    sort?: Array<{ field: string; order: "ASC" | "DESC" }>;
     pageSize?: number;
 }
 
@@ -742,13 +764,14 @@ export async function searchAllByFilter<T extends object>(
     filter: ShopwareFilter[],
     options: SearchAllOptions = {}
 ): Promise<T[]> {
-    const { includes, associations, pageSize = 250 } = options;
+    const { includes, associations, sort, pageSize = 250 } = options;
 
     if (context.api) {
         const firstPage = await context.api.searchEntities<T>(entity, filter, {
             limit: 500,
             includes,
             associations,
+            sort,
         });
         if (firstPage.length < 500) {
             return firstPage;
@@ -763,6 +786,7 @@ export async function searchAllByFilter<T extends object>(
             filter,
             includes,
             associations,
+            sort,
             limit: pageSize,
             page,
         });

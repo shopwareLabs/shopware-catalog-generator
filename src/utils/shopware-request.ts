@@ -5,7 +5,7 @@
  * Used by post-processors to avoid code duplication.
  */
 
-import type { ShopwareApi } from "../shopware/api-helpers.js";
+import type { ShopwareApi, WriteOptions } from "../shopware/api-helpers.js";
 
 /** A Shopware API request that got an error response; keeps the HTTP status */
 export class ShopwareApiError extends Error {
@@ -30,9 +30,10 @@ export interface ShopwareRequestContext {
 export async function apiPost(
     context: ShopwareRequestContext,
     endpoint: string,
-    body: unknown
+    body: unknown,
+    options: WriteOptions = {}
 ): Promise<Response> {
-    const result = await context.api.post(endpoint, body);
+    const result = await context.api.post(endpoint, body, options);
     return new Response(JSON.stringify(result), {
         status: 200,
         headers: { "Content-Type": "application/json" },

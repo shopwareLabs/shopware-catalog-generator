@@ -1,7 +1,12 @@
 import { mock } from "bun:test";
 import crypto from "node:crypto";
 
-import type { ShopwareApi, ShopwareFilter, SyncOperation } from "../../src/shopware/api-helpers.js";
+import type {
+    ShopwareApi,
+    ShopwareFilter,
+    SyncOperation,
+    WriteOptions,
+} from "../../src/shopware/api-helpers.js";
 
 /**
  * API call record for verification in tests
@@ -10,6 +15,8 @@ export interface ApiCall {
     method: "get" | "post" | "patch" | "delete" | "httpDelete" | "postRaw";
     endpoint: string;
     body?: unknown;
+    /** Write options, only recorded when the call passes some */
+    options?: WriteOptions;
 }
 
 /**
@@ -319,8 +326,11 @@ export class MockApiHelpers implements ShopwareApi {
         return match?.id ?? null;
     }
 
-    async syncEntities(_operations: Record<string, SyncOperation>): Promise<void> {
-        this.calls.push({ method: "post", endpoint: "_action/sync", body: _operations });
+    async syncEntities(
+        _operations: Record<string, SyncOperation>,
+        options?: WriteOptions
+    ): Promise<void> {
+        this.recordPost("_action/sync", _operations, options);
         this.syncEntitiesMock();
 
         if (!this.syncShouldSucceed && this.syncError) {
@@ -437,8 +447,18 @@ export class MockApiHelpers implements ShopwareApi {
     // Low-level HTTP methods
     // =========================================================================
 
-    async post<T = unknown>(endpoint: string, body?: unknown): Promise<T> {
-        this.calls.push({ method: "post", endpoint, body });
+    /** Default options are left out, so tests can compare whole calls */
+    private recordPost(endpoint: string, body: unknown, options?: WriteOptions): void {
+        this.calls.push({
+            method: "post",
+            endpoint,
+            body,
+            ...(options?.skipFlows && { options }),
+        });
+    }
+
+    async post<T = unknown>(endpoint: string, body?: unknown, options?: WriteOptions): Promise<T> {
+        this.recordPost(endpoint, body, options);
         this.postMock();
 
         for (const [pattern, error] of this.postFailures) {
