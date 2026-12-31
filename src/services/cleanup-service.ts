@@ -10,7 +10,12 @@ import fs from "node:fs";
 
 import type { DataCache } from "../cache.js";
 import type { PostProcessorCleanupResult } from "../post-processors/index.js";
-import type { StoreMediaCleanupResult, StoreMediaQuery } from "../shopware/index.js";
+import type {
+    StoreDependents,
+    StoreDependentsResult,
+    StoreMediaCleanupResult,
+    StoreMediaQuery,
+} from "../shopware/index.js";
 import type { BlueprintCategory, HydratedBlueprint } from "../types/index.js";
 
 import { buildCmsImageSpecs } from "../blueprint/hydrators/image.js";
@@ -23,9 +28,11 @@ import {
     registry,
 } from "../post-processors/index.js";
 import {
+    deleteStoreDependents,
     deleteStoreLeftovers,
     deleteUnusedMedia,
     detectShopwareCapabilities,
+    findStoreDependents,
     findStoreMediaIds,
 } from "../shopware/index.js";
 import {
@@ -33,6 +40,7 @@ import {
     createProcessorDepsForConnection,
     shopwareConnectionFromEnv,
 } from "./shopware-context.js";
+import { storeDependentLines } from "./store-dependents-report.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -62,6 +70,9 @@ export interface CleanupShopware {
         dryRun: boolean
     ): Promise<PostProcessorCleanupResult[]>;
     cleanupCore(salesChannelName: string, options: CoreCleanupOptions): Promise<CoreCleanupResult>;
+    /** Orders, customers, newsletter recipients and reviews that block deleting the SalesChannel */
+    findStoreDependents(salesChannelId: string): Promise<StoreDependents>;
+    deleteStoreDependents(salesChannelId: string): Promise<StoreDependentsResult>;
     /** Delete these products if they exist, with or without a SalesChannel */
     deleteProductsByIds(productIds: string[]): Promise<number>;
     /** Property groups the store's products use */
@@ -152,6 +163,8 @@ async function connectCleanupFromEnv(env: Env, cache: DataCache): Promise<Cleanu
                 // Manufacturers belong to the manufacturers processor
                 deleteManufacturers: false,
             }),
+        findStoreDependents: (id) => findStoreDependents(apiHelpers, id),
+        deleteStoreDependents: (id) => deleteStoreDependents(apiHelpers, id),
         deleteProductsByIds: (productIds) => hydrator.deleteProductsByIds(productIds),
         findStorePropertyGroupIds: (name) => hydrator.findStorePropertyGroupIds(name),
         findStoreMediaIds: async (name, query) =>
@@ -244,6 +257,26 @@ async function collectStoreInventory(
     };
 }
 
+/** What has to go before the SalesChannel, only looked up when the SalesChannel is deleted */
+interface DependentsPlan {
+    salesChannelId: string;
+    /** Collected before the processors run, so it also shows what they delete */
+    lines: string[];
+}
+
+async function planDependents(
+    shopware: CleanupShopware,
+    { salesChannel, deleteSalesChannel }: SalesChannelCleanupOptions,
+    cache: DataCache
+): Promise<DependentsPlan | null> {
+    if (!deleteSalesChannel) return null;
+    const salesChannelId = await shopware.findSalesChannelId(salesChannel);
+    if (!salesChannelId) return null;
+    const found = await shopware.findStoreDependents(salesChannelId);
+    const lines = storeDependentLines(found, cache.loadHydratedBlueprint(salesChannel));
+    return { salesChannelId, lines };
+}
+
 /** Delete the data of one SalesChannel (processor entities and/or products and categories) */
 export async function cleanupSalesChannelData(
     options: SalesChannelCleanupOptions,
@@ -274,9 +307,11 @@ export async function cleanupSalesChannelData(
 
     // First of all: the processor cleanup unlinks banners and deletes products
     let inventory: StoreInventory | null = null;
-    if (runCore && !dryRun) {
+    let dependents: DependentsPlan | null = null;
+    if (runCore) {
         try {
-            inventory = await collectStoreInventory(shopware, options, deps.cache);
+            dependents = await planDependents(shopware, options, deps.cache);
+            if (!dryRun) inventory = await collectStoreInventory(shopware, options, deps.cache);
         } catch (error) {
             return [...lines, `Error: Nothing deleted, store check failed: ${errorMessage(error)}`];
         }
@@ -287,7 +322,7 @@ export async function cleanupSalesChannelData(
     }
     if (!runCore) return lines;
 
-    lines.push(...(await cleanupCoreData(shopware, options, inventory)));
+    lines.push(...(await cleanupCoreData(shopware, options, inventory, dependents)));
     if (processors.length === 0) lines.push(...processorHint(salesChannel));
     lines.push(...cacheHint(deps.cache, salesChannel));
     return lines;
@@ -349,7 +384,11 @@ function coreDryRunLines(options: SalesChannelCleanupOptions): string[] {
         "  - Categories under its root category",
         "  - Its page, banner and theme images that nothing else shows",
         ...when(options.deleteProps, "  - Property groups that only its products use"),
-        ...when(options.deleteSalesChannel, "  - The SalesChannel and its root category"),
+        ...when(
+            options.deleteSalesChannel,
+            "  - The SalesChannel and its root category",
+            "  - All its orders and customers, also the ones added by hand"
+        ),
         "",
     ];
 }
@@ -376,16 +415,22 @@ function coreResultLines(result: CoreCleanupResult, options: SalesChannelCleanup
 async function cleanupCoreData(
     shopware: CleanupShopware,
     options: SalesChannelCleanupOptions,
-    inventory: StoreInventory | null
+    inventory: StoreInventory | null,
+    dependents: DependentsPlan | null
 ): Promise<string[]> {
     const header = [
         "=== Core Cleanup ===",
         `Delete SalesChannel: ${yesNo(options.deleteSalesChannel)}`,
         `Delete property groups: ${yesNo(options.deleteProps)}`,
+        ...(dependents?.lines ?? []),
     ];
     if (!inventory) return [...header, ...coreDryRunLines(options)];
 
     try {
+        // First of all: Shopware keeps a SalesChannel that still has orders or customers
+        const blocked = await cleanupDependents(shopware, dependents);
+        if (blocked.length > 0) return [...header, ...blocked];
+
         // Before the core cleanup: leftovers can block deleting property groups
         const leftovers = await shopware.deleteProductsByIds(inventory.productIds);
         const result = await shopware.cleanupCore(options.salesChannel, {
@@ -402,6 +447,21 @@ async function cleanupCoreData(
     } catch (error) {
         return [...header, `Error: Core cleanup failed: ${errorMessage(error)}`];
     }
+}
+
+/** Error lines when something stays: then the rest of the store stays too, for the next run */
+async function cleanupDependents(
+    shopware: CleanupShopware,
+    dependents: DependentsPlan | null
+): Promise<string[]> {
+    if (!dependents) return [];
+    const { errors } = await shopware.deleteStoreDependents(dependents.salesChannelId);
+    if (errors.length === 0) return [];
+    return [
+        `Error: Orders and customers not fully deleted: ${errors.join("; ")}`,
+        "The core cleanup did not run (products, categories, SalesChannel). Run it again.",
+        "",
+    ];
 }
 
 /** The processor cleanup needs the SalesChannel: without one, delete pages and theme by name */

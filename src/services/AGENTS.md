@@ -251,6 +251,8 @@ A dry run never deletes core data, and `full` runs every processor cleanup plus 
 but only deletes the SalesChannel with `deleteSalesChannel`. The core cleanup first looks up the
 store's property groups and images (`collectStoreInventory`), before processors unlink or delete
 anything, and deletes the unused images last. When the lookup fails, nothing is deleted.
+With `deleteSalesChannel` it also deletes every order and customer of the SalesChannel first and
+lists the hand-added ones (`store-dependents-report.ts`), in a dry run too.
 
 **Adding a command or a parameter:** change the spec in `commands.ts`, map a new CLI flag in
 `commandParamsFromArgs` if its name differs, and add a case to the parity test.

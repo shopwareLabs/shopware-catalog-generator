@@ -65,7 +65,7 @@ const MEDIA_JSON_FIELDS: Array<{ entity: string; field: string; translated: bool
 
 /** Search every page. Throws without a result list: "no answer" must not read as "unused". */
 export async function searchAll<T>(
-    api: StoreMediaApi,
+    api: Pick<ShopwareApi, "post">,
     entity: string,
     body: Record<string, unknown>
 ): Promise<T[]> {

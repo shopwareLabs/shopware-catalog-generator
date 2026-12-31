@@ -160,7 +160,9 @@ Global Cleanup (no SalesChannel required):
 
 Options:
   --salesChannel=<name>   SalesChannel to clean up (required for most operations)
-  --delete                Also delete the SalesChannel itself
+  --delete                Also delete the SalesChannel itself, with all its orders, customers,
+                          newsletter recipients and reviews, also the ones added by hand
+                          (--dry-run lists those orders and customers)
   --props                 Also delete the property groups that only its products use
   --manufacturers         Same as adding "manufacturers" to --processors
   --processors=<list>     Cleanup entities from specific processors (comma-separated)

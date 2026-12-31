@@ -536,7 +536,11 @@ export const CLEANUP = defineCommand({
         deleteSalesChannel: z
             .boolean()
             .default(false)
-            .describe("Also delete the SalesChannel itself and its root category"),
+            .describe(
+                "Also delete the SalesChannel itself and its root category, with all its orders, " +
+                    "customers, newsletter recipients and reviews, also the ones added by hand " +
+                    "(a dry run lists those orders and customers)"
+            ),
         deleteProps: z
             .boolean()
             .default(false)

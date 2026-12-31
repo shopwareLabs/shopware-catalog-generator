@@ -201,6 +201,19 @@ associations plus the JSON fields that hold media IDs without a foreign key (`cm
 `slotConfig` of categories, landing pages and products, theme settings). A new place that stores
 media IDs must be added there. A usage search without a result list throws, nothing is deleted.
 
+**Orders (`order-deletion.ts`):** `deleteOrders(api, orderIds, { dryRun })` deletes orders with
+what Shopware leaves behind: documents (storno and credit notes first, they reference the invoice),
+their files (kept by 6.6, private media no search finds), the order versions documents create and
+the state history. All without flows. When a step fails, the orders of that chunk (100) stay and
+the error names the media or version IDs no later run can find. Order versions without a document
+cannot be found.
+
+**Deleting a SalesChannel (`store-dependents.ts`):** Shopware refuses it while the SalesChannel has
+orders, customers, newsletter recipients or reviews. `deleteStoreDependents()` deletes all of them,
+found by `salesChannelId` only, also the ones added by hand. The cleanup service calls it only with
+`deleteSalesChannel`, before the core cleanup, and stops when something stays. A product feed that
+uses a domain of the store also blocks it; it belongs to another SalesChannel and is not deleted.
+
 **Already deleted stores (`store-leftovers.ts`):** the processor cleanups need the SalesChannel.
 When it is gone, `deleteStoreLeftovers()` deletes landing pages and layouts named `... [<store>]`
 and the theme `<Store> Theme`, each only when nothing uses it.

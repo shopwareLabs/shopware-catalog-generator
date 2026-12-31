@@ -1036,6 +1036,9 @@ describe("ShopwareCleanup cleanupSalesChannel steps", () => {
         const result = await cleanup.cleanupSalesChannel("store", { deleteSalesChannel: true });
 
         expect(steps).not.toContain("root:root-1");
+        expect(result.errors).toEqual([
+            "Failed to delete SalesChannel: Shopware refused it, its answer is in the log file",
+        ]);
         expect(result.salesChannelDeleted).toBe(false);
         expect(result.rootCategoryDeleted).toBe(false);
     });
