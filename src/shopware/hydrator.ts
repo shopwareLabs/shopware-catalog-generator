@@ -23,6 +23,7 @@ import type {
 } from "../types/index.js";
 import type { Schemas } from "./admin-client.js";
 import type { SearchResult, SyncOperation } from "./api-types.js";
+import type { CheckoutAssignments } from "./checkout-assignments.js";
 import type { SalesChannelCloneSource } from "./client.js";
 
 import {
@@ -43,6 +44,14 @@ import {
     productNumberFor,
     validateSubdomainName,
 } from "../utils/index.js";
+import {
+    CHECKOUT_COUNTRY_ISOS,
+    isGeneratedSalesChannel,
+    missingAssignments,
+    rootCategoryName,
+    withDefaults,
+    worksWithoutSetup,
+} from "./checkout-assignments.js";
 import { ShopwareClient, toCloneSource } from "./client.js";
 import { DISABLE_INDEXING } from "./indexing.js";
 
@@ -160,20 +169,22 @@ function newSalesChannelFrom(
     };
 }
 
-/** Sync payload for a new SalesChannel with its domains, languages and currencies */
+/** Sync payload for a new SalesChannel with its domains, languages, currencies and checkout */
 function salesChannelPayload(
     salesChannel: NewSalesChannel,
-    domains: SalesChannelDomainPayload[]
+    domains: SalesChannelDomainPayload[],
+    available: CheckoutAssignments
 ): Record<string, unknown> {
     const { snippetSetId: _snippetSetId, isNew: _isNew, ...fields } = salesChannel;
+    const checkout = withDefaults(salesChannel, available);
     return {
         ...fields,
         active: true,
         languages: uniqueIds(domains.map((d) => d.languageId)),
         currencies: uniqueIds(domains.map((d) => d.currencyId)),
-        paymentMethods: [{ id: salesChannel.paymentMethodId }],
-        shippingMethods: [{ id: salesChannel.shippingMethodId }],
-        countries: [{ id: salesChannel.countryId }],
+        paymentMethods: uniqueIds(checkout.paymentMethods),
+        shippingMethods: uniqueIds(checkout.shippingMethods),
+        countries: uniqueIds(checkout.countries),
         domains,
     };
 }
@@ -894,7 +905,8 @@ export class ShopwareHydrator extends ShopwareClient {
 
     /**
      * Create or get existing SalesChannel cloned from Storefront.
-     * If a SalesChannel with the same name already exists, returns the existing one.
+     * If a SalesChannel with the same name already exists, returns the existing one. When the
+     * generator created it, missing payment methods, shipping methods and countries are added.
      *
      * @param input - SalesChannel creation input
      * @returns The SalesChannel with full details (created or existing)
@@ -914,14 +926,16 @@ export class ShopwareHydrator extends ShopwareClient {
             logger.info(`Using existing SalesChannel "${existing.name}" (ID: ${existing.id})`, {
                 cli: true,
             });
+            await this.ensureCheckoutAssignments(existing.id);
             return { ...existing, isNew: false };
         }
 
-        // Get Storefront config, USD and the extra language domains in parallel
-        const [storefront, usdResult, rootCategory] = await Promise.all([
+        // Get Storefront config, USD, root category and checkout options in parallel
+        const [storefront, usdResult, rootCategory, checkout] = await Promise.all([
             this.getFullSalesChannel("Storefront"),
             this.getCurrencyId("USD").catch(() => null),
             this.createRootCategory(sanitizedName),
+            this.findCheckoutAssignments(),
         ]);
 
         await this.clearReusedRootCategory(rootCategory);
@@ -945,7 +959,7 @@ export class ShopwareHydrator extends ShopwareClient {
             {
                 entity: "sales_channel",
                 action: "upsert",
-                payload: [salesChannelPayload(salesChannel, domains)],
+                payload: [salesChannelPayload(salesChannel, domains, checkout)],
             },
         ]);
 
@@ -956,6 +970,105 @@ export class ShopwareHydrator extends ShopwareClient {
 
         await this.assignStorefrontTheme(storefront.id, salesChannel.id);
         return salesChannel;
+    }
+
+    /**
+     * Add the payment methods, shipping methods and countries an older generated SalesChannel
+     * lacks, so it can receive orders. Never removes an assignment and never changes a
+     * SalesChannel the generator did not create. Returns the number of added assignments.
+     */
+    async ensureCheckoutAssignments(salesChannelId: string): Promise<number> {
+        const { data } = await this.getClient().invoke(
+            "searchSalesChannel post /search/sales-channel",
+            {
+                body: {
+                    limit: 1,
+                    filter: [{ type: "equals", field: "id", value: salesChannelId }],
+                    associations: {
+                        navigationCategory: {},
+                        paymentMethods: {},
+                        shippingMethods: {},
+                        countries: {},
+                    },
+                },
+            }
+        );
+        const salesChannel = (data as SearchResult<Schemas["SalesChannel"]>).data?.[0];
+        if (!salesChannel) return 0;
+
+        if (!isGeneratedSalesChannel(salesChannel.name, salesChannel.navigationCategory?.name)) {
+            logger.info(
+                `SalesChannel "${salesChannel.name}" was not created by the generator - payment, shipping and countries stay as they are`,
+                { cli: true }
+            );
+            return 0;
+        }
+
+        const missing = missingAssignments(salesChannel, await this.findCheckoutAssignments());
+        return this.addCheckoutAssignments(salesChannelId, missing);
+    }
+
+    /** Assignments are many-to-many rows: an upsert adds the given ones and keeps the others */
+    private async addCheckoutAssignments(
+        salesChannelId: string,
+        missing: CheckoutAssignments
+    ): Promise<number> {
+        const { paymentMethods, shippingMethods, countries } = missing;
+        const added = paymentMethods.length + shippingMethods.length + countries.length;
+        if (added === 0) return 0;
+
+        await this.sync([
+            {
+                entity: "sales_channel",
+                action: "upsert",
+                payload: [
+                    {
+                        id: salesChannelId,
+                        paymentMethods: uniqueIds(paymentMethods),
+                        shippingMethods: uniqueIds(shippingMethods),
+                        countries: uniqueIds(countries),
+                    },
+                ],
+            },
+        ]);
+        logger.info(
+            `✓ Added ${paymentMethods.length} payment methods, ${shippingMethods.length} shipping methods and ${countries.length} countries to the SalesChannel`,
+            { cli: true }
+        );
+        return added;
+    }
+
+    /** Active payment methods that work without setup, shipping methods and checkout countries */
+    private async findCheckoutAssignments(): Promise<CheckoutAssignments> {
+        const active = { type: "equals", field: "active", value: true } as const;
+        const isos = {
+            type: "equalsAny",
+            field: "iso",
+            value: CHECKOUT_COUNTRY_ISOS.join("|"),
+        } as const;
+        const client = this.getClient();
+        const [payment, shipping, country] = await Promise.all([
+            client.invoke("searchPaymentMethod post /search/payment-method", {
+                body: { limit: 500, filter: [active] },
+            }),
+            client.invoke("searchShippingMethod post /search/shipping-method", {
+                body: { limit: 500, filter: [active] },
+            }),
+            client.invoke("searchCountry post /search/country", {
+                body: { limit: 500, filter: [active, isos] },
+            }),
+        ]);
+        const paymentMethods = (payment.data as SearchResult<Schemas["PaymentMethod"]>).data ?? [];
+        const shippingMethods =
+            (shipping.data as SearchResult<Schemas["ShippingMethod"]>).data ?? [];
+        const countries = (country.data as SearchResult<Schemas["Country"]>).data ?? [];
+        return {
+            paymentMethods: paymentMethods
+                .filter((method) => worksWithoutSetup(method.handlerIdentifier))
+                .map((method) => method.id),
+            shippingMethods: shippingMethods.map((method) => method.id),
+            countries: countries.map((c) => c.id),
+        };
     }
 
     /** A reused root category keeps no children from an earlier run */
@@ -1093,8 +1206,7 @@ export class ShopwareHydrator extends ShopwareClient {
      * (children will be deleted when creating the new category tree).
      */
     async createRootCategory(name: string): Promise<{ id: string; name: string; isNew: boolean }> {
-        const displayName = capitalizeString(name);
-        const categoryName = `${displayName} Demo-Store`;
+        const categoryName = rootCategoryName(name);
 
         // Check if a root category with this name already exists
         const { data: searchData } = await this.getClient().invoke(

@@ -158,6 +158,22 @@ Shopware. USD and the locale currencies fall back to the Storefront's default cu
 found. The lookups per locale run in parallel via `getLanguageId()`, `getSnippetSetId()` and
 `getCurrencyId()`.
 
+**Payment methods, shipping methods and countries** (`checkout-assignments.ts`): a new SalesChannel
+gets every usable one that exists and is active in the shop. Nothing is created, and the defaults
+(`paymentMethodId`, `shippingMethodId`, `countryId`) still come from the Storefront.
+
+| Assigned         | Which                                                                            |
+| ---------------- | -------------------------------------------------------------------------------- |
+| Payment methods  | Active, with a core payment handler. Not direct debit, not plugin or app methods |
+| Shipping methods | All active ones (their availability rules still apply at checkout)               |
+| Countries        | US, DE, AT, CH, FR, NL, GB (active ones) plus the default country                |
+
+Direct debit is left out because it is deprecated and collects no bank data; plugin and app methods
+because they usually need an account. `ensureCheckoutAssignments(salesChannelId)` adds what an existing
+SalesChannel is missing and never removes anything. It only touches SalesChannels whose navigation
+category is named "{Name} Demo-Store" (`isGeneratedSalesChannel`), the root category the generator
+creates. After renaming that category or the SalesChannel, the store is left alone.
+
 **Imperial English domain:** with `imperialEnglishDomain: true` (callers pass `supports("measurementUnits")`, 6.7.1+) the English domain gets `measurementUnits: { system: "imperial", units: { length: "in", weight: "lb" } }`. The other domains stay metric.
 
 ### ShopwareCleanup

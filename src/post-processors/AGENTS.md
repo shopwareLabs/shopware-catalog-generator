@@ -147,6 +147,13 @@ async cleanup(context: PostProcessorContext): Promise<PostProcessorCleanupResult
 }
 ```
 
+### Cleanup Order
+
+`cleanupProcessors()` cleans dependents before the processors they depend on (`dependsOn` among the
+selected processors), so a cleanup can still find the entities of its dependencies. Unrelated
+processors keep the order of the selection. A processor that needs another one's entities during
+cleanup must list it in `dependsOn`.
+
 ### Critical: SalesChannel Scoping
 
 All cleanup queries MUST filter by SalesChannel to avoid deleting entities from other SalesChannels.
