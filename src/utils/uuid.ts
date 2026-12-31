@@ -65,9 +65,12 @@ export function productNumberFor(productId: string): string {
     return `AI-${codeFor(productId)}`;
 }
 
+/** Start of every demo order number */
+export const ORDER_NUMBER_PREFIX = "DEMO-";
+
 /** Order number of a demo order. The own prefix keeps the shop's number range untouched. */
 export function orderNumberFor(orderId: string): string {
-    return `DEMO-${codeFor(orderId)}`;
+    return `${ORDER_NUMBER_PREFIX}${codeFor(orderId)}`;
 }
 
 function codeFor(id: string): string {

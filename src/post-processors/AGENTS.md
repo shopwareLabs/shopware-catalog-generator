@@ -100,9 +100,9 @@ slice 6/25 (slices 1-5 skipped)" is logged. Every slice gets the whole selection
 `activeProcessors`, also when it runs only the per-product ones. `productMetadata(context, product)` (`processor-utils.ts`)
 reads the file and falls back to the blueprint metadata.
 
-## Demo orders (`order-prices.ts`, `order-payload.ts`)
+## Demo orders
 
-Pure functions without API calls:
+`order-prices.ts` and `order-payload.ts` are pure functions without API calls:
 
 - `calculateOrderPrices()` mirrors Shopware's cart (gross and net, several tax rates, promotion,
   shipping), because the administration recalculates an order when it is saved. Free shipping is a
@@ -110,6 +110,29 @@ Pure functions without API calls:
 - `buildOrderPayload(order, options)` returns the `_action/sync` row. Everything from the shop comes
   in as `OrderReferences`. All row IDs derive from the order ID. It throws when the customer or a
   product is missing, so the caller can skip that order.
+
+`order-references.ts` looks up everything in bulk, for all missing orders at once. Variants are
+found by group and option names (`variantOptionsAt()`). When a group has another name in the shop,
+the option names alone decide, if they fit exactly one variant. Each order picks one of the
+SalesChannel's active payment and shipping methods, seeded by the order ID.
+
+`order-processor.ts` (`orders`):
+
+- **Existing orders are never sent again.** A second write would lower the stock twice, and a
+  `stateId` on an existing order rejects the whole sync.
+- **Missing references:** orders whose customer or product is not in the SalesChannel are skipped
+  and counted in one warning. The demo logins exist once per shop, so their orders are skipped in
+  every store after the first.
+- **Customer totals:** the first new completed order per customer is inserted as "in progress" and
+  completed with `_action/order/{id}/state/complete`, so Shopware counts the customer's orders.
+- **Interrupted runs:** a planned completed order that exists is completed only when it is still
+  "in progress", has no `updatedAt`, and has no state history for the order, its deliveries or its
+  transactions. Anything else means somebody worked on it, so it stays as it is.
+- **Changed plan:** `DEMO-` orders of this SalesChannel that are not in `blueprint.orders` are
+  deleted first, which gives their stock back. `[]` deletes all of them, `undefined` none.
+- **Cleanup** finds orders by SalesChannel and number prefix (or planned ID), so it works without
+  a cache, and deletes them with `deleteOrders()`. It runs before the `customers` cleanup when
+  both are selected. Do not clean up `customers` alone while the orders stay.
 
 ## Available Processors
 
@@ -130,6 +153,7 @@ Pure functions without API calls:
 | Images           | `images`           | none                                                                                                                 | Yes         | Product media get `alt`/`title`; cover becomes `openGraphMediaId` when `productOpenGraph` is supported (6.7.10). Linked media without a file (failed upload) get their file re-uploaded on the next run. Products with `metadata.imageSourceId` (`blueprint scale` copies) upload nothing: the source's media are linked to them in sync batches of 250 (`shared-product-images.ts`). Category banners are reused: the media ID is derived from the category and a hash of the cached image, so an unchanged banner causes no writes and a regenerated one (`image fix --type=category`) replaces the old media (deleted when no other category shows it) |
 | Media Product    | `media-product`    | none                                                                                                                 | Yes         | Shared "Media Showcase" product (deterministic IDs) with GLB models (`spatialMedia`, 6.6.0) and MP4 videos (`productVideo`, 6.6.1) from `src/fixtures/media/`. Skipped before 6.6. Cleanup removes only the visibility                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Manufacturers    | `manufacturers`    | none                                                                                                                 | Yes         | Shopware is the source of truth: existing manufacturers are matched by name, the cache is rewritten with their IDs (cached IDs can be stale). The product assignment sync retries deadlocks (`syncWithRetry`)                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Orders           | `orders`           | `customers`, `variants`, `promotions`                                                                                | Yes         | Uploads `blueprint.orders`, see [Demo orders](#demo-orders)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Promotions       | `promotions`       | none                                                                                                                 | Yes         |
 | Reviews          | `reviews`          | none                                                                                                                 | Yes         | Review _i_ goes to SalesChannel language _i % n_ (translated text when cached). Stable IDs, so re-runs upsert; products with legacy random-ID reviews are skipped with a cleanup hint. One bulk lookup of existing reviews, then `syncInChunks` (250 rows per sync)                                                                                                                                                                                                                                                                                                                                                                                       |
 | Translations     | `translations`     | `manufacturers`, `variants`, `cms-testing`, `cms-home`, `cms-footer-pages`, `images`, `variant-images`, `promotions` | No          | Writes `translations/{locale}.json` as entity translations (products, categories, properties, manufacturers, CMS + home slots, promotions, units, footer categories, media alt texts). No AI                                                                                                                                                                                                                                                                                                                                                                                                                                                              |

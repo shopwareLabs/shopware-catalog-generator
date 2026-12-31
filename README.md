@@ -28,16 +28,16 @@ The catalog generator gives you a believable store in minutes:
 
 ## What you get
 
-| Area           | Included                                                                                                     |
-| -------------- | ------------------------------------------------------------------------------------------------------------ |
-| **Catalog**    | Deep category tree with banners, 90 products (configurable), store-specific properties, EANs, delivery times |
-| **Prices**     | Realistic price per product, sales, tiered prices, pack units with reference prices                          |
-| **Variants**   | Colour, size, material and more; recoloured photos per colour; 16 colour families as listing filter          |
-| **Images**     | Product photos from several angles, category banners, CMS images, logo, favicon, share image (WebP)          |
-| **Brands**     | Fictional manufacturers that fit the store; image prompts avoid real trademarks                              |
-| **Storefront** | Child theme with brand colours, homepage, CMS showcase pages, footer and legal pages                         |
-| **Shop data**  | Demo customers (incl. B2B), promotion codes, cross-selling, reviews, gift card, 3D/video product             |
-| **Languages**  | English (USD) and German (EUR) domains, native-sounding translations, more locales with `--languages`        |
+| Area           | Included                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------- |
+| **Catalog**    | Deep category tree with banners, 90 products (configurable), store-specific properties, EANs, delivery times  |
+| **Prices**     | Realistic price per product, sales, tiered prices, pack units with reference prices                           |
+| **Variants**   | Colour, size, material and more; recoloured photos per colour; 16 colour families as listing filter           |
+| **Images**     | Product photos from several angles, category banners, CMS images, logo, favicon, share image (WebP)           |
+| **Brands**     | Fictional manufacturers that fit the store; image prompts avoid real trademarks                               |
+| **Storefront** | Child theme with brand colours, homepage, CMS showcase pages, footer and legal pages                          |
+| **Shop data**  | Demo customers (incl. B2B), demo orders, promotion codes, cross-selling, reviews, gift card, 3D/video product |
+| **Languages**  | English (USD) and German (EUR) domains, native-sounding translations, more locales with `--languages`         |
 
 Built for real workflows:
 
@@ -170,7 +170,7 @@ a crashed run, timings and limits: **[docs/load-test.md](docs/load-test.md)**.
 
 ```bash
 bun run cleanup -- --salesChannel="outdoor"                    # products + categories
-bun run cleanup -- --salesChannel="outdoor" --full --delete    # everything, incl. the SalesChannel
+bun run cleanup -- --salesChannel="outdoor" --full --delete    # everything, incl. the SalesChannel and all its orders and customers
 bun run cache:list                                             # cached stores
 bun run cache:clear -- outdoor                                 # move a store's cache to trash
 ```

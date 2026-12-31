@@ -94,8 +94,8 @@ describe("PostProcessor Registry", () => {
 
     test("getAll returns all processors", () => {
         const all = registry.getAll();
-        // 9 CMS processors + 12 other processors = 21 total
-        expect(all.length).toBe(21);
+        // 9 CMS processors + 13 other processors = 22 total
+        expect(all.length).toBe(22);
         expect(all.map((p) => p.name)).toContain("variant-images");
         expect(all.map((p) => p.name)).toContain("media-product");
         expect(all.map((p) => p.name)).toContain("cms-video");
@@ -105,6 +105,7 @@ describe("PostProcessor Registry", () => {
         expect(all.map((p) => p.name)).toContain("digital-product");
         expect(all.map((p) => p.name)).toContain("images");
         expect(all.map((p) => p.name)).toContain("manufacturers");
+        expect(all.map((p) => p.name)).toContain("orders");
         expect(all.map((p) => p.name)).toContain("reviews");
         expect(all.map((p) => p.name)).toContain("variants");
     });

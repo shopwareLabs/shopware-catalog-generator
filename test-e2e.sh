@@ -46,6 +46,7 @@
 # - Reviews: reviews (spread across the SalesChannel languages)
 # - CMS homepage: customers, promotions, cross-selling, cms-home (one group: the homepage only
 #   shows the credentials, promotion codes and cross-selling of processors in the same run)
+# - Orders: orders (existing demo orders are skipped)
 # - CMS element pages: cms-text, cms-images, cms-video, cms-text-images, cms-commerce, cms-form,
 #   cms-footer-pages
 # - Images: images (upload pre-generated product + category images)
@@ -438,11 +439,11 @@ if [ -n "$CLEANUP_ONLY" ]; then
     bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=cms-home || true
     bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=images || true
 
-    # Cleanup digital product, cross-selling, customers, promotions, theme
-    echo "  Cleaning up digital product, cross-selling, customers, promotions, theme..."
+    # Cleanup digital product, cross-selling, orders, customers, promotions, theme
+    echo "  Cleaning up digital product, cross-selling, orders, customers, promotions, theme..."
     bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=digital-product || true
     bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=cross-selling || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=customers || true
+    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=orders,customers || true
     bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=promotions || true
     bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=theme || true
 
@@ -575,6 +576,7 @@ else
         "manufacturers,variants,variant-images"
         "reviews"
         "customers,promotions,cross-selling,cms-home"
+        "orders"
         "cms-text,cms-images,cms-video,cms-text-images,cms-commerce,cms-form,cms-footer-pages"
         "images"
         "digital-product,media-product"

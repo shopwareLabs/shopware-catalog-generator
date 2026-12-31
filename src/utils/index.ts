@@ -126,6 +126,7 @@ export {
     deterministicUUID,
     generateAccessKey,
     generateUUID,
+    ORDER_NUMBER_PREFIX,
     orderNumberFor,
     productNumberFor,
 } from "./uuid.js";

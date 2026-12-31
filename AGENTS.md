@@ -49,6 +49,8 @@ src/
 │   ├── version.ts            # Shopware version + feature flag detection, supports(feature)
 │   ├── languages.ts          # SalesChannel languages, locale → translation file matching
 │   ├── translation-payload.ts # Sync payloads that write translations per language
+│   ├── order-deletion.ts     # deleteOrders: orders with documents, files, versions, state history
+│   ├── store-dependents.ts   # Orders, customers, newsletter, reviews that block deleting a SalesChannel
 │   ├── store-leftovers.ts    # Pages and theme of a store whose SalesChannel is gone
 │   ├── store-media.ts        # Page, banner and theme images of a store: find, delete unused
 │   └── cleanup.ts            # Delete operations (SalesChannel-centric)
@@ -137,6 +139,8 @@ src/
 │   ├── processor-utils.ts    # errorMessage, syncWithRetry (deadlocks), syncInChunks (250 rows per sync), skipFlows
 │   ├── order-prices.ts       # calculateOrderPrices: order amounts like Shopware's cart (pure)
 │   ├── order-payload.ts      # buildOrderPayload: sync row of a demo order (pure)
+│   ├── order-references.ts   # Bulk lookups for demo orders (buyers, products, states, methods)
+│   ├── order-processor.ts    # Upload blueprint.orders, complete one per customer, cleanup
 │   ├── manufacturer-processor.ts # Fictional manufacturer creation
 │   ├── promotion-processor.ts # Demo promotion codes (WELCOME10, SUMMER20, SAVE15, FREESHIP)
 │   ├── variant-processor.ts  # Variant product creation
@@ -220,6 +224,7 @@ src/
 │   ├── commands.ts           # Command specs (params + run) shared by CLI and MCP
 │   ├── cache-service.ts      # listCache, clearCache, listTrash, restoreFromTrash, emptyTrash
 │   ├── cleanup-service.ts    # cleanupSalesChannelData, cleanupGlobal (injectable Shopware)
+│   ├── store-dependents-report.ts # Cleanup output: orders and customers added by hand
 │   ├── generate-request.ts   # buildGenerateRequest, generateRequestParams (input → options, all surfaces)
 │   ├── variant-params.ts     # variantSettingParams (MCP tools + server body)
 │   └── shopware-context.ts   # ShopwareConnection, connectShopware, createProcessorDeps
@@ -578,6 +583,7 @@ interface PostProcessorOptions {
 | `customers`        | Demo logins, planned customers, B2B group        | none                                                                           |
 | `images`           | Upload pre-generated product/category images     | none                                                                           |
 | `manufacturers`    | Fictional manufacturer creation                  | none                                                                           |
+| `orders`           | Demo orders of the last 12 months                | `customers`, `variants`, `promotions`                                          |
 | `promotions`       | Tiered pricing and promotion codes               | none                                                                           |
 | `reviews`          | Long-tail review counts (half the products none) | none                                                                           |
 | `theme`            | Child theme with brand colors, logo, favicon     | none                                                                           |
@@ -1568,7 +1574,7 @@ bun run image fix --name=music --type=theme --target=logo    # Regenerate logo o
 bun run cleanup -- --salesChannel="music"                  # Delete products + categories
 bun run cleanup -- --salesChannel="music" --props          # Also delete property groups only it uses
 bun run cleanup -- --salesChannel="music" --manufacturers  # Only the store's manufacturers (no core cleanup)
-bun run cleanup -- --salesChannel="music" --delete         # Also delete SalesChannel
+bun run cleanup -- --salesChannel="music" --delete         # Also delete SalesChannel, orders, customers
 bun run cleanup -- --salesChannel="music" --processors=customers # Cleanup specific processor entities
 bun run cleanup:media                                      # Delete orphaned product images
 ```
@@ -1586,8 +1592,14 @@ case it first deletes the store's pages and theme by name (`src/shopware/store-l
 because the processor cleanups need the SalesChannel.
 
 **Shared entities:** the gift card, the media showcase and the demo promotions belong to several
-stores. A cleanup only removes them from its own SalesChannel. Their images and reviews stay, and
-entities another SalesChannel uses are not deleted.
+stores. A cleanup only removes them from its own SalesChannel. Their images and reviews stay
+(`--delete` removes the reviews written in the deleted SalesChannel), and entities another
+SalesChannel uses are not deleted.
+
+**Orders and customers:** `--delete` first deletes all orders, customers, newsletter recipients and
+reviews of the SalesChannel, also the ones added by hand, because Shopware refuses to delete it
+otherwise. Hand-added orders and customers are listed, also with `--dry-run`. Without `--delete`
+the core cleanup does not touch them.
 
 **Processor-specific cleanup:** Use `--processors=<list>` to cleanup only entities created by specific
 post-processors. Each processor implements its own `cleanup()` method that knows how to remove its entities.
