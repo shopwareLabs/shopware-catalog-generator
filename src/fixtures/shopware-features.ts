@@ -46,6 +46,14 @@ export const SHOPWARE_FEATURES = {
         description: "product.ogTitle / ogDescription / openGraphMediaId (social sharing)",
         since: "6.7.10.0",
     },
+    orderInternalComment: {
+        description: "order.internalComment (note of the shop team)",
+        since: "6.7.0.0",
+    },
+    orderPrimaryReferences: {
+        description: "order.primaryOrderDeliveryId / primaryOrderTransactionId",
+        since: "6.7.1.0",
+    },
 } as const satisfies Record<string, ShopwareFeatureRequirement>;
 
 /** Name of a feature in SHOPWARE_FEATURES */

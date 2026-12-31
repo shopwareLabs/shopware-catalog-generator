@@ -63,6 +63,37 @@ describe("planOrders", () => {
         expect(new Set(ids).size).toBe(600);
     });
 
+    test("an ID belongs to the content of the order, not to its position", () => {
+        const known = new Map(orders.map((order) => [order.id, order]));
+        const replanned = [plan({ count: 299 }), plan({ products: products.slice(1) })].flat();
+        for (const order of replanned) {
+            expect(known.get(order.id) ?? order).toEqual(order);
+        }
+        expect(replanned.some((order) => !known.has(order.id))).toBe(true);
+    });
+
+    test("another option at the same variant index gives another ID", () => {
+        const withColor = (color: string) => {
+            const product = createTestProduct({ id: "variant-product", stock: 100 });
+            product.metadata.isVariant = true;
+            product.metadata.variantConfigs = [
+                { group: "Color", selectedOptions: [color], priceModifiers: { [color]: 1 } },
+            ];
+            return plan({ products: [product], count: 5 });
+        };
+        const black = withColor("Black");
+        const red = withColor("Red");
+        expect(red.map(({ items }) => items)).toEqual(black.map(({ items }) => items));
+        const ids = new Set([...black, ...red].map(({ id }) => id));
+        expect(ids.size).toBe(black.length + red.length);
+    });
+
+    test("cancelled orders have no promotion code, it would count as redeemed", () => {
+        const cancelled = orders.filter((order) => order.state === "cancelled");
+        expect(cancelled.length).toBeGreaterThan(5);
+        expect(cancelled.filter((order) => order.promotionCode)).toEqual([]);
+    });
+
     test("covers the last 12 months, oldest first, with more recent orders and some today", () => {
         const days = orders.map((order) => order.daysAgo);
         expect(days).toEqual([...days].sort((a, b) => b - a));

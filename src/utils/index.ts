@@ -122,6 +122,12 @@ export {
     toStoreThemeName,
 } from "./strings.js";
 // UUID utilities
-export { deterministicUUID, generateAccessKey, generateUUID, productNumberFor } from "./uuid.js";
+export {
+    deterministicUUID,
+    generateAccessKey,
+    generateUUID,
+    orderNumberFor,
+    productNumberFor,
+} from "./uuid.js";
 export type { SubdomainValidationResult } from "./validation.js";
 export { generateSubdomainUrl, isValidSubdomain, validateSubdomainName } from "./validation.js";

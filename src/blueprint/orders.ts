@@ -9,8 +9,10 @@ import type { OrderAge, OrderStateCombination } from "../fixtures/index.js";
 import type {
     BlueprintCustomer,
     BlueprintOrder,
+    BlueprintOrderItem,
     BlueprintProduct,
     OrderCustomerRef,
+    OrderState,
 } from "../types/index.js";
 import type { ItemPicker } from "./order-stock.js";
 
@@ -30,7 +32,7 @@ import {
     seededPick,
 } from "../utils/index.js";
 import { startOfDayUtc } from "./customers.js";
-import { createItemPicker } from "./order-stock.js";
+import { createItemPicker, variantOptionsAt } from "./order-stock.js";
 
 /** Orders are spread over this many days, including today */
 export const ORDER_PERIOD_DAYS = 365;
@@ -54,6 +56,8 @@ const ITEM_COUNT_WEIGHTS = [48, 27, 14, 7, 4];
 const MINUTES_PER_DAY = 24 * 60;
 
 type Random = () => number;
+
+type OrderDraft = Omit<BlueprintOrder, "id">;
 
 /** Order before its items and state are known */
 interface OrderSlot {
@@ -86,7 +90,7 @@ export function planOrders(input: OrderPlanInput): BlueprintOrder[] {
     const pickItems = createItemPicker(input.products, input.maxVariants, random);
     const planDetails = createDetailPlanner(pickItems, random);
 
-    const drafts: Omit<BlueprintOrder, "id">[] = [];
+    const drafts: OrderDraft[] = [];
     for (const slot of planSlots(input.customers, input.count, random)) {
         const draft = planDetails(slot);
         if (draft.items.length === 0) break;
@@ -95,10 +99,47 @@ export function planOrders(input: OrderPlanInput): BlueprintOrder[] {
 
     return drafts
         .sort((a, b) => b.daysAgo - a.daysAgo || a.minuteOfDay - b.minuteOfDay)
-        .map((draft, index) => ({
-            id: deterministicUUID(`demo-order:${input.storeName}:${index}`),
-            ...draft,
-        }));
+        .map(createIdAssigner(input));
+}
+
+/**
+ * IDs come from the content, not from the position: the upload skips orders that already exist,
+ * so a changed order needs another ID. Orders with the same content are numbered.
+ */
+function createIdAssigner({
+    storeName,
+    products,
+    maxVariants,
+}: OrderPlanInput): (draft: OrderDraft) => BlueprintOrder {
+    const productsById = new Map(products.map((product) => [product.id, product]));
+    const itemContent = ({ productId, variantIndex, quantity }: BlueprintOrderItem): unknown[] => {
+        const product = productsById.get(productId);
+        if (!product || variantIndex === undefined) return [productId, quantity];
+        return [productId, quantity, variantOptionsAt(product, variantIndex, maxVariants)];
+    };
+    const seen = new Map<string, number>();
+    return (draft) => {
+        const content = orderContent(draft, draft.items.map(itemContent));
+        const occurrence = seen.get(content) ?? 0;
+        seen.set(content, occurrence + 1);
+        const id = deterministicUUID(
+            JSON.stringify(["demo-order", storeName, content, occurrence])
+        );
+        return { id, ...draft };
+    };
+}
+
+/** Every field that ends up in the shop, independent of the key order of the objects */
+function orderContent(draft: OrderDraft, items: unknown[]): string {
+    const { customer } = draft;
+    return JSON.stringify([
+        customer.type === "customer" ? customer.customerId : customer.email,
+        [draft.daysAgo, draft.minuteOfDay],
+        [draft.state, draft.paymentState, draft.deliveryState],
+        items,
+        [draft.promotionCode, draft.customerComment, draft.internalComment],
+        draft.tags ?? [],
+    ]);
 }
 
 /**
@@ -211,7 +252,7 @@ function createBuyerPicker(
 function createDetailPlanner(
     pickItems: ItemPicker,
     random: Random
-): (slot: OrderSlot) => Omit<BlueprintOrder, "id"> {
+): (slot: OrderSlot) => OrderDraft {
     const pickStates = createStatePicker(random);
     const pickHour = createWeightedPicker(ORDER_HOUR_WEIGHTS, random);
     const pickItemCount = createWeightedPicker(ITEM_COUNT_WEIGHTS, random);
@@ -230,7 +271,7 @@ function createDetailPlanner(
                 maxExtraSteps: buyer.business ? 5 : 2,
                 reserve: state !== "cancelled",
             }),
-            ...planExtras(random),
+            ...planExtras(state, random),
         };
     };
 }
@@ -254,9 +295,12 @@ type OrderExtras = Pick<
     "promotionCode" | "customerComment" | "internalComment" | "tags"
 >;
 
-function planExtras(random: Random): OrderExtras {
+/** No promotion for cancelled orders: Shopware counts them as redemptions of the code */
+function planExtras(state: OrderState, random: Random): OrderExtras {
     const extras: OrderExtras = {};
-    if (random() < PROMOTION_SHARE) extras.promotionCode = seededPick(PROMOTIONS, random).code;
+    if (state !== "cancelled" && random() < PROMOTION_SHARE) {
+        extras.promotionCode = seededPick(PROMOTIONS, random).code;
+    }
     if (random() < CUSTOMER_COMMENT_SHARE) {
         extras.customerComment = seededPick(CUSTOMER_COMMENTS, random);
     }

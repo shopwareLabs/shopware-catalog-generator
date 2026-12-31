@@ -165,7 +165,11 @@ the variants are final, so older blueprints and templates get the data too. No A
 - **Dates are relative:** `daysAgo` and `minuteOfDay`, resolved at upload with
   `resolveOrderDate(order, now)` and `resolveSignUpDate(customer, now)`. An order is never in the
   future and never older than its customer.
-- **States** come from `ORDER_STATE_COMBINATIONS` with a weight per order age.
+- **States** come from `ORDER_STATE_COMBINATIONS` with a weight per order age. Cancelled orders have
+  no promotion code, because Shopware counts them as redemptions.
+- **Order IDs** are a hash of the order's content (variants by their option names), not of its
+  position. The upload skips existing orders, so other content must never reuse an ID. Stored
+  orders keep their ID.
 - **Stock:** orders use at most half of a product's stock and 5 units per variant; cancelled
   orders do not count. With too little stock there are fewer orders than requested.
 - **Variants:** `variantIndex` counts through the variant groups (last group fastest).
