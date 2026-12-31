@@ -1674,6 +1674,30 @@ export class ShopwareHydrator extends ShopwareClient {
         }
     }
 
+    /** Of the given property options, the IDs of those that already show an uploaded image */
+    async findOptionIdsWithImage(optionIds: string[]): Promise<Set<string>> {
+        if (!this.isAuthenticated() || optionIds.length === 0) return new Set();
+
+        const { data } = await this.getClient().invoke(
+            "searchPropertyGroupOption post /search/property-group-option",
+            {
+                body: {
+                    filter: [
+                        { type: "equalsAny", field: "id", value: optionIds.join("|") },
+                        {
+                            type: "not",
+                            operator: "and",
+                            queries: [{ type: "equals", field: "media.fileName", value: null }],
+                        },
+                    ],
+                    limit: optionIds.length,
+                },
+            }
+        );
+        const options = (data as SearchResult<Schemas["PropertyGroupOption"]>).data ?? [];
+        return new Set(options.map((option) => option.id));
+    }
+
     /**
      * Update a property option with a media ID (and clear hex code)
      */

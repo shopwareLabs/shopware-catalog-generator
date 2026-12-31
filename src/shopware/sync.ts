@@ -377,7 +377,12 @@ async function uploadColorImages(
     const colorGroup = blueprint.propertyGroups.find((g) => g.name.toLowerCase() === "color");
     if (!colorGroup) return;
 
-    const imageOptions = colorGroup.options.filter((o) => colorHasImage(o.name));
+    const optionsForImages = colorGroup.options.filter((o) => colorHasImage(o.name));
+    if (optionsForImages.length === 0) return;
+
+    // Colour options are shared by all stores: a second image would leave the first one unused
+    const withImage = await dataHydrator.findOptionIdsWithImage(optionsForImages.map((o) => o.id));
+    const imageOptions = optionsForImages.filter((o) => !withImage.has(o.id));
     if (imageOptions.length === 0) return;
 
     logger.info(`  Uploading images for ${imageOptions.length} color options...`, {

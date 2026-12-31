@@ -1714,6 +1714,7 @@ describe("syncPropertyGroups — sync payload", () => {
 
 describe("syncPropertyGroups — colour images", () => {
     interface ColorImageMocks {
+        findOptionIdsWithImage: ReturnType<typeof mock>;
         getOrCreateMediaFolder: ReturnType<typeof mock>;
         createMedia: ReturnType<typeof mock>;
         uploadMediaFile: ReturnType<typeof mock>;
@@ -1726,6 +1727,7 @@ describe("syncPropertyGroups — colour images", () => {
     } {
         let mediaCounter = 0;
         const mocks: ColorImageMocks = {
+            findOptionIdsWithImage: mock(async () => new Set<string>()),
             getOrCreateMediaFolder: mock(async () => "folder-1"),
             createMedia: mock(async () => `media-${++mediaCounter}`),
             uploadMediaFile: mock(async () => {}),
@@ -1802,6 +1804,22 @@ describe("syncPropertyGroups — colour images", () => {
         expect(mocks.updatePropertyOptionMedia.mock.calls).toEqual([
             ["opt-rainbow", "media-1"],
             ["opt-multi-color", "media-2"],
+        ]);
+    });
+
+    test("keeps the image an option already has", async () => {
+        const { dataHydrator, mocks } = colorImageHydrator({
+            findOptionIdsWithImage: mock(async () => new Set(["opt-rainbow"])),
+        });
+        await sync(dataHydrator, colorBlueprint("Color", ["Red", "Rainbow", "Multi-Color"]));
+
+        expect(mocks.findOptionIdsWithImage).toHaveBeenCalledWith([
+            "opt-rainbow",
+            "opt-multi-color",
+        ]);
+        expect(mocks.createMedia.mock.calls).toEqual([["folder-1", "color-multi-color"]]);
+        expect(mocks.updatePropertyOptionMedia.mock.calls).toEqual([
+            ["opt-multi-color", "media-1"],
         ]);
     });
 
