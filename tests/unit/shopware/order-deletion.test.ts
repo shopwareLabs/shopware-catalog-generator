@@ -74,7 +74,7 @@ describe("deleteOrders", () => {
         expect(shop.writes).toEqual([]);
     });
 
-    test.each(["order", "document", "state-machine-history"])(
+    test.each(["order", "document", "state-machine-history", "version-commit-data"])(
         "deletes nothing when the %s search fails",
         async (entity) => {
             const shop = shopWithDocuments();
@@ -136,6 +136,30 @@ describe("deleteOrders", () => {
         ]);
         expect(shop.writes).toContain("version:v2:o1");
         expect(shop.writes.some((write) => write.startsWith("order:"))).toBe(false);
+    });
+
+    test("deletes the versions the administration left behind", async () => {
+        const shop = shopWithDocuments();
+        const logged = (id: string, orderId: string, versionId: string, action = "clone") => ({
+            id,
+            entityName: "order",
+            action,
+            entityId: { id: orderId, versionId },
+        });
+        shop.rows["version-commit-data"] = [
+            logged("c1", "o1", "v1"),
+            logged("c2", "o2", "draft"),
+            logged("c3", "o2", LIVE_VERSION_ID, "update"),
+            logged("c4", "foreign", "foreign-draft"),
+        ];
+
+        await deleteOrders(shop.api, ["o1", "o2"], WRITE);
+
+        expect(shop.writes.filter((write) => write.startsWith("version:"))).toEqual([
+            "version:v2:o1",
+            "version:v1:o1",
+            "version:draft:o2",
+        ]);
     });
 
     test("reports history rows that stay after their order", async () => {

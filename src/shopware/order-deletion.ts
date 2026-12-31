@@ -1,15 +1,16 @@
 /**
  * Delete orders with everything Shopware leaves behind: documents and their files, the order
- * versions documents create, and the state history.
+ * versions that documents and the order page of the administration create, and the state history.
  *
- * Document media is private (no search finds it) and an order version is only known through its
- * document. So nothing that is still needed to find other data is deleted while a step before it
+ * Document media is private (no search finds it). An order version is only known through its
+ * document or the version log, which Shopware empties after 30 days. So nothing that is still needed to find other data is deleted while a step before it
  * failed, and an error names the IDs that no later run can find again.
  */
 
 import type { ShopwareApi } from "./api-helpers.js";
 
 import { chunkArray } from "../utils/index.js";
+import { planOrderBatches } from "./order-batches.js";
 import { searchAll } from "./store-media.js";
 
 /** Part of `ShopwareApi` this needs (`context.api` of a processor, `apiHelpers` of the cleanup) */
@@ -35,6 +36,11 @@ interface DocumentRow {
     documentMediaFileId?: string | null;
     /** Shopware 6.6.10 and newer */
     documentA11yMediaFileId?: string | null;
+}
+
+interface OrderVersion {
+    orderId: string;
+    versionId: string;
 }
 
 const LIVE_VERSION_ID = "0fa91ce3e96a4bc2be4bd9ce752c3425";
@@ -65,6 +71,9 @@ export async function deleteRows(
     }
 }
 
+const keptMessage = (orderIds: string[], error: unknown): string =>
+    `${orderIds.length} order(s) not deleted: ${errorMessage(error)}`;
+
 /**
  * Delete orders completely. Orders that no longer exist are skipped.
  *
@@ -76,7 +85,14 @@ export async function deleteOrders(
     { dryRun }: { dryRun: boolean }
 ): Promise<OrderDeletionResult> {
     const result: OrderDeletionResult = { deleted: 0, errors: [] };
-    for (const chunk of chunkArray(unique(orderIds), ORDER_CHUNK_SIZE)) {
+    const ids = unique(orderIds);
+    let batches: string[][];
+    try {
+        batches = await planOrderBatches(api, ids, ORDER_CHUNK_SIZE);
+    } catch (error) {
+        return { deleted: 0, errors: [keptMessage(ids, error)] };
+    }
+    for (const chunk of batches) {
         const { deleted, errors } = await deleteOrderChunk(api, chunk, dryRun);
         result.deleted += deleted;
         result.errors.push(...errors);
@@ -97,16 +113,16 @@ async function deleteOrderChunk(
         const documents = await findDocuments(api, ids);
         // Before anything is deleted: a failed lookup must leave the order in place
         const historyIds = await findHistoryIds(api, orders);
+        const versions = await findLoggedVersions(api, ids);
 
-        const errors = await deleteDocuments(api, documents);
+        const errors = await deleteDocuments(api, documents, versions);
         if (errors.length > 0) {
             return { deleted: 0, errors: [...errors, `${ids.length} order(s) were kept`] };
         }
         await deleteRows(api, "order", ids);
         return { deleted: ids.length, errors: await deleteHistory(api, historyIds) };
     } catch (error) {
-        const message = `${orderIds.length} order(s) not deleted: ${errorMessage(error)}`;
-        return { deleted: 0, errors: [message] };
+        return { deleted: 0, errors: [keptMessage(orderIds, error)] };
     }
 }
 
@@ -141,6 +157,30 @@ async function findDocuments(api: OrderDeletionApi, orderIds: string[]): Promise
     });
 }
 
+/**
+ * Order versions from the version log. The administration creates one when an order is opened and
+ * leaves it behind when the browser tab is closed.
+ */
+async function findLoggedVersions(
+    api: OrderDeletionApi,
+    orderIds: string[]
+): Promise<OrderVersion[]> {
+    const rows = await searchAll<{ entityId: { id: string; versionId: string } }>(
+        api,
+        "version-commit-data",
+        {
+            filter: [
+                { type: "equals", field: "entityName", value: "order" },
+                { type: "equals", field: "action", value: "clone" },
+                { type: "equalsAny", field: "entityId.id", value: orderIds },
+            ],
+            includes: { version_commit_data: ["entityId"] },
+            sort: [{ field: "id" }],
+        }
+    );
+    return rows.map(({ entityId }) => ({ orderId: entityId.id, versionId: entityId.versionId }));
+}
+
 async function findHistoryIds(api: OrderDeletionApi, orders: OrderRow[]): Promise<string[]> {
     const referencedIds = orders.flatMap((order) => [
         order.id,
@@ -167,15 +207,23 @@ async function deleteHistory(api: OrderDeletionApi, historyIds: string[]): Promi
 }
 
 /**
- * Delete documents, then the files and order versions of those that are really gone. This also
+ * Delete documents, then the files of those that are really gone and the order versions. This also
  * runs after a partial failure, because nothing else knows the IDs of their files and versions.
  */
-async function deleteDocuments(api: OrderDeletionApi, documents: DocumentRow[]): Promise<string[]> {
+async function deleteDocuments(
+    api: OrderDeletionApi,
+    documents: DocumentRow[],
+    loggedVersions: OrderVersion[]
+): Promise<string[]> {
     const { deleted, remaining, errors } = await deleteDocumentRows(api, documents);
     return [
         ...errors,
         ...(await deleteDocumentMedia(api, deleted)),
-        ...(await deleteOrderVersions(api, deleted, remaining)),
+        ...(await deleteOrderVersions(
+            api,
+            [...deleted.map(versionOfDocument), ...loggedVersions],
+            remaining
+        )),
     ];
 }
 
@@ -222,17 +270,22 @@ async function deleteDocumentMedia(
     }
 }
 
-/** Delete the order versions documents created, except those another document still uses */
+const versionOfDocument = (document: DocumentRow): OrderVersion => ({
+    orderId: document.orderId,
+    versionId: document.orderVersionId ?? LIVE_VERSION_ID,
+});
+
+/** Delete order versions, except the live one and those a remaining document still uses */
 async function deleteOrderVersions(
     api: OrderDeletionApi,
-    documents: DocumentRow[],
+    versions: OrderVersion[],
     remaining: DocumentRow[]
 ): Promise<string[]> {
     const inUse = new Set(remaining.map((document) => document.orderVersionId));
     const orderIdByVersion = new Map<string, string>();
-    for (const { orderId, orderVersionId } of documents) {
-        if (!orderVersionId || orderVersionId === LIVE_VERSION_ID) continue;
-        if (!inUse.has(orderVersionId)) orderIdByVersion.set(orderVersionId, orderId);
+    for (const { orderId, versionId } of versions) {
+        if (versionId === LIVE_VERSION_ID || inUse.has(versionId)) continue;
+        orderIdByVersion.set(versionId, orderId);
     }
 
     const errors: string[] = [];

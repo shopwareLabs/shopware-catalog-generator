@@ -21,6 +21,10 @@ interface SearchBody {
     limit: number;
 }
 
+/** Value of a field path like "orderCustomer.customerId" */
+const valueAt = (row: unknown, path: string): unknown =>
+    path.split(".").reduce<unknown>((value, key) => Object(value)[key] as unknown, row);
+
 /** In-memory shop that knows searches by one field, sync deletes and version deletes */
 export function createFakeOrderShop(rows: Record<string, Row[]>): FakeOrderShop {
     const writes: string[] = [];
@@ -36,7 +40,7 @@ export function createFakeOrderShop(rows: Record<string, Row[]>): FakeOrderShop 
         if (failing.includes(`search:${entity}`)) throw new Error(`search ${entity} failed`);
         const found = body.filter.reduce(
             (left, { field, value }) =>
-                left.filter((row) => [value].flat().includes(`${row[field]}`)),
+                left.filter((row) => [value].flat().includes(`${valueAt(row, field)}`)),
             rows[entity] ?? []
         );
         const start = ((body.page ?? 1) - 1) * body.limit;

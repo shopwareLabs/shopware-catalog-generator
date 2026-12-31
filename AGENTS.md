@@ -51,6 +51,7 @@ src/
 │   ├── languages.ts          # SalesChannel languages, locale → translation file matching
 │   ├── translation-payload.ts # Sync payloads that write translations per language
 │   ├── order-deletion.ts     # deleteOrders: orders with documents, files, versions, state history
+│   ├── order-batches.ts      # planOrderBatches: delete batches that keep the customer totals right
 │   ├── store-dependents.ts   # Orders, customers, newsletter, reviews that block deleting a SalesChannel
 │   ├── store-leftovers.ts    # Pages and theme of a store whose SalesChannel is gone
 │   ├── store-media.ts        # Page, banner and theme images of a store: find, delete unused

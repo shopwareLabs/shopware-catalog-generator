@@ -209,10 +209,13 @@ media IDs must be added there. A usage search without a result list throws, noth
 
 **Orders (`order-deletion.ts`):** `deleteOrders(api, orderIds, { dryRun })` deletes orders with
 what Shopware leaves behind: documents (storno and credit notes first, they reference the invoice),
-their files (kept by 6.6, private media no search finds), the order versions documents create and
-the state history. All without flows. When a step fails, the orders of that chunk (100) stay and
-the error names the media or version IDs no later run can find. Order versions without a document
-cannot be found.
+their files (kept by 6.6, private media no search finds), the order versions and the state history.
+All without flows. When a step fails, the orders of that chunk (100) stay and the error names the
+media or version IDs no later run can find. Versions come from documents and from opening an order
+in the administration ("Draft ..."). The second kind is found in `version_commit_data`, which
+Shopware empties after 30 days, so older drafts stay. `planOrderBatches()` (`order-batches.ts`)
+keeps all orders of a customer in one request, apart from customers who keep completed orders:
+otherwise 6.6 and 6.8 leave the order count and turnover of the others unchanged.
 
 **Deleting a SalesChannel (`store-dependents.ts`):** Shopware refuses it while the SalesChannel has
 orders, customers, newsletter recipients or reviews. `deleteStoreDependents()` deletes all of them,
