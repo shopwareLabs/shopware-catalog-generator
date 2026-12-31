@@ -14,6 +14,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import type { StandardTax } from "../shopware/tax.js";
 import type { ProductSyncPayload } from "../types/index.js";
 import type {
     PostProcessor,
@@ -23,6 +24,7 @@ import type {
 } from "./index.js";
 
 import { GIFT_CARD_50 } from "../fixtures/digital-products.js";
+import { netFromGross } from "../shopware/tax.js";
 import { apiPost, generateUUID, logger } from "../utils/index.js";
 
 /** Cache file for storing digital product info */
@@ -123,10 +125,10 @@ class DigitalProductProcessorImpl implements PostProcessor {
             return existingId;
         }
 
-        const taxId = await this.getDefaultTaxId(context);
-        if (!taxId) return null;
+        const tax = await this.getStandardTax(context);
+        if (!tax) return null;
 
-        const productId = await this.createGiftCardProduct(context, taxId);
+        const productId = await this.createGiftCardProduct(context, tax);
         if (productId) {
             logger.info(`    ✓ Created gift card product "${GIFT_CARD_50.name}"`, { cli: true });
         }
@@ -318,44 +320,13 @@ class DigitalProductProcessorImpl implements PostProcessor {
         }
     }
 
-    /**
-     * Get the default tax rate ID
-     */
-    private async getDefaultTaxId(context: PostProcessorContext): Promise<string | null> {
+    private async getStandardTax(context: PostProcessorContext): Promise<StandardTax | null> {
         try {
-            interface TaxResponse {
-                data?: Array<{ id: string }>;
-            }
-
-            const response = await apiPost(context, "search/tax", {
-                filter: [
-                    {
-                        type: "equals",
-                        field: "name",
-                        value: "Standard rate",
-                    },
-                ],
-                limit: 1,
-            });
-
-            if (response.ok) {
-                const data = (await response.json()) as TaxResponse;
-                if (data.data?.[0]?.id) {
-                    return data.data[0].id;
-                }
-            }
-
-            // Fallback: get any tax rate
-            const fallbackResponse = await apiPost(context, "search/tax", { limit: 1 });
-            if (fallbackResponse.ok) {
-                const data = (await fallbackResponse.json()) as TaxResponse;
-                return data.data?.[0]?.id || null;
-            }
+            return await context.api.getStandardTax();
         } catch (error) {
-            logger.warn("Failed to get default tax ID", { data: error });
+            logger.warn("Failed to get the default tax", { data: error });
+            return null;
         }
-
-        return null;
     }
 
     /**
@@ -382,7 +353,7 @@ class DigitalProductProcessorImpl implements PostProcessor {
      */
     private async createGiftCardProduct(
         context: PostProcessorContext,
-        taxId: string
+        tax: StandardTax
     ): Promise<string | null> {
         const productId = generateUUID();
         const deliveryTimeId = await this.getInstantDeliveryTimeId(context);
@@ -395,13 +366,13 @@ class DigitalProductProcessorImpl implements PostProcessor {
                 name: GIFT_CARD_50.name,
                 description: GIFT_CARD_50.description,
                 stock: 9999,
-                taxId,
+                taxId: tax.id,
                 price: [
                     {
                         currencyId,
                         gross: GIFT_CARD_50.price,
-                        net: GIFT_CARD_50.price,
-                        linked: false,
+                        net: netFromGross(GIFT_CARD_50.price, tax.taxRate),
+                        linked: true,
                     },
                 ],
                 active: true,

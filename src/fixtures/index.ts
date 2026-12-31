@@ -28,6 +28,17 @@ export type {
     CustomFieldSetDefinition,
     CustomFieldType,
 } from "./custom-fields.js";
+// Demo customers and orders of the blueprint
+export { COMPANY_WORDS, CUSTOMER_COUNTRIES, CUSTOMER_TAGS } from "./customer-data.js";
+export type { CustomerCountryData } from "./customer-data.js";
+export {
+    CUSTOMER_COMMENTS,
+    INTERNAL_COMMENTS,
+    ORDER_HOUR_WEIGHTS,
+    ORDER_STATE_COMBINATIONS,
+    ORDER_TAGS,
+} from "./order-data.js";
+export type { OrderAge, OrderStateCombination } from "./order-data.js";
 // Demo Customers
 export { B2B_CUSTOMER_GROUP, DEMO_CUSTOMERS, DEMO_PASSWORD } from "./demo-customers.js";
 export type { CustomerGroupKey, DemoAddress, DemoCustomer } from "./demo-customers.js";

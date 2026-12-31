@@ -132,9 +132,11 @@ export function scaleCatalog(seed: HydratedBlueprint, options: ScaleCatalogOptio
     };
 
     const { baseUrl: _baseUrl, ...salesChannel } = seed.salesChannel;
+    // The seed's demo customers and orders carry the IDs of the seed store
+    const { customers: _customers, orders: _orders, ...seedCatalog } = seed;
     return {
         blueprint: {
-            ...cloneDeep(seed),
+            ...cloneDeep(seedCatalog),
             salesChannel: { ...salesChannel, name },
             categories: seed.categories.map((category) => copyCategory(category, name)),
             products,

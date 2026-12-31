@@ -42,6 +42,100 @@ export interface Blueprint {
      * the other products are built in memory slice by slice at upload time.
      */
     scale?: ScaleRecipe;
+
+    /** Demo customers besides the fixed demo logins (missing in older blueprints, [] = off) */
+    customers?: BlueprintCustomer[];
+
+    /** Demo orders, oldest first (missing in older blueprints, [] = off) */
+    orders?: BlueprintOrder[];
+}
+
+/** Billing or shipping address of a demo customer */
+export interface BlueprintCustomerAddress {
+    street: string;
+    zipcode: string;
+    city: string;
+    /** ISO 3166-1 alpha-2 code (Shopware `country.iso`) */
+    countryIso: string;
+}
+
+/** Demo customer, planned by `planCustomers()` (no AI) */
+export interface BlueprintCustomer {
+    /** Deterministic Shopware ID, unique per store */
+    id: string;
+    /** Unique address at the reserved domain `{store}.example` */
+    email: string;
+    firstName: string;
+    lastName: string;
+    salutationKey: "mr" | "mrs" | "not_specified";
+    group: "default" | "b2b";
+    /** Company name; set = business account */
+    company?: string;
+    vatId?: string;
+    billingAddress: BlueprintCustomerAddress;
+    /** Only when it differs from the billing address */
+    shippingAddress?: BlueprintCustomerAddress;
+    active: boolean;
+    /** Guest checkout: exactly one order, placed on the day of the sign-up */
+    guest: boolean;
+    tags: string[];
+    /** Relative, so a template never gets old */
+    signedUpDaysAgo: number;
+}
+
+/** Technical names of Shopware's order states (6.6 to trunk) */
+export type OrderState = "open" | "in_progress" | "completed" | "cancelled";
+
+/** Technical names of Shopware's order transaction states used by demo orders */
+export type PaymentState =
+    | "open"
+    | "authorized"
+    | "paid"
+    | "paid_partially"
+    | "refunded"
+    | "reminded"
+    | "failed"
+    | "cancelled";
+
+/** Technical names of Shopware's order delivery states used by demo orders */
+export type DeliveryState = "open" | "shipped" | "shipped_partially" | "returned" | "cancelled";
+
+/** Line item of a demo order; name and price are resolved at upload */
+export interface BlueprintOrderItem {
+    /** Blueprint product ID (the parent for variant products) */
+    productId: string;
+    /** Ordered variant, see `variantOptionsAt()`. Set for every product with variants. */
+    variantIndex?: number;
+    quantity: number;
+}
+
+/**
+ * Who placed a demo order: a blueprint customer, or one of the fixed demo logins. Those have
+ * random IDs in Shopware, so they are referenced by email.
+ */
+export type OrderCustomerRef =
+    | { type: "customer"; customerId: string }
+    | { type: "demo-login"; email: string };
+
+/** Demo order, planned by `planOrders()` (no AI, no prices, names or Shopware IDs) */
+export interface BlueprintOrder {
+    /** Deterministic Shopware ID, unique per store */
+    id: string;
+    customer: OrderCustomerRef;
+    /** Relative, so a template never gets old. `resolveOrderDate()` gives the date. */
+    daysAgo: number;
+    /** Time of day in UTC minutes (0-1439) */
+    minuteOfDay: number;
+    state: OrderState;
+    paymentState: PaymentState;
+    deliveryState: DeliveryState;
+    /** At least one item, every product at most once */
+    items: BlueprintOrderItem[];
+    /** Code of a promotion in `PROMOTIONS` */
+    promotionCode?: string;
+    customerComment?: string;
+    internalComment?: string;
+    tags?: string[];
 }
 
 /** How a scaled catalog is built from its first copy (`blueprint scale`, no per-product JSON) */

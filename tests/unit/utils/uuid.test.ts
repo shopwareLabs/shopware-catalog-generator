@@ -4,6 +4,7 @@ import {
     deterministicUUID,
     generateAccessKey,
     generateUUID,
+    orderNumberFor,
     productNumberFor,
 } from "../../../src/utils/uuid.js";
 
@@ -62,5 +63,14 @@ describe("productNumberFor", () => {
             Array.from({ length: 100_000 }, (_, i) => productNumberFor(deterministicUUID(`p${i}`)))
         );
         expect(numbers.size).toBe(100_000);
+    });
+});
+
+describe("orderNumberFor", () => {
+    test("is stable per order ID and has its own prefix", () => {
+        const id = "6983876ffa958570074dbbb3f42df4da";
+        expect(orderNumberFor(id)).toMatch(/^DEMO-[0-9A-Z]{10}$/);
+        expect(orderNumberFor(id)).toBe(orderNumberFor(id));
+        expect(orderNumberFor(id)).not.toBe(orderNumberFor("c3d0f9983a2422ff7165803e7bdd7213"));
     });
 });

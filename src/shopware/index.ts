@@ -55,6 +55,15 @@ export {
     resolveLocaleContent,
     SYSTEM_LANGUAGE_ID,
 } from "./languages.js";
+export { deleteOrders, type OrderDeletionApi, type OrderDeletionResult } from "./order-deletion.js";
+export {
+    deleteStoreDependents,
+    findStoreDependents,
+    type StoreCustomer,
+    type StoreDependents,
+    type StoreDependentsResult,
+    type StoreOrder,
+} from "./store-dependents.js";
 export { deleteStoreLeftovers } from "./store-leftovers.js";
 export {
     deleteUnusedMedia,

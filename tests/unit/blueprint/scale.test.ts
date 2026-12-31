@@ -100,6 +100,13 @@ function scaleAll(seed: HydratedBlueprint, options: ScaleCatalogOptions): Scaled
 }
 
 describe("scaleCatalog", () => {
+    test("leaves out the demo customers and orders of the seed store", () => {
+        const seed: HydratedBlueprint = { ...createSeed(), customers: [], orders: [] };
+        const { blueprint } = scaleCatalog(seed, { name: "loadtest", products: 7, now: NOW });
+        expect("customers" in blueprint).toBe(false);
+        expect("orders" in blueprint).toBe(false);
+    });
+
     test("builds exactly the requested number of products in seed order", () => {
         const { blueprint, copies } = scaleAll(createSeed(), {
             name: "loadtest",

@@ -494,3 +494,131 @@ describe("ShopwareHydrator.createSalesChannel - characterization", () => {
         expect(calls.some((c) => c.operation.includes("assign"))).toBe(false);
     });
 });
+
+// =============================================================================
+// Payment methods, shipping methods and countries
+// =============================================================================
+
+const CORE_HANDLER = "Shopware\\Core\\Checkout\\Payment\\Cart\\PaymentHandler\\";
+
+/** Active checkout entities of the shop */
+const checkoutRoute: Route = ({ operation }) => {
+    if (operation.includes("search/payment-method")) {
+        return {
+            data: [
+                { id: "pay-id", handlerIdentifier: `${CORE_HANDLER}InvoicePayment` },
+                { id: "cash-id", handlerIdentifier: `${CORE_HANDLER}CashPayment` },
+                { id: "debit-id", handlerIdentifier: `${CORE_HANDLER}DebitPayment` },
+                { id: "plugin-id", handlerIdentifier: "Acme\\Pay\\Handler" },
+            ],
+        };
+    }
+    if (operation.includes("search/shipping-method")) {
+        return { data: [{ id: "ship-id" }, { id: "express-id" }] };
+    }
+    if (operation.includes("search/country")) return { data: [{ id: "de-id" }, { id: "us-id" }] };
+    return undefined;
+};
+
+/** Shop with one SalesChannel "Beauty" that has the default assignments of an older run */
+function existingStoreRoute(overrides: Record<string, unknown> = {}): Route {
+    const store = {
+        ...STOREFRONT,
+        id: "beauty-id",
+        name: "Beauty",
+        navigationCategory: { id: "nav-id", name: "Beauty Demo-Store" },
+        paymentMethods: [{ id: "pay-id" }],
+        shippingMethods: [{ id: "ship-id" }],
+        countries: [{ id: "country-id" }],
+        ...overrides,
+    };
+    return (call) => {
+        if (call.operation.includes("search/sales-channel")) return { data: [store], total: 1 };
+        return checkoutRoute(call);
+    };
+}
+
+describe("ShopwareHydrator checkout assignments", () => {
+    test("a new SalesChannel gets every usable method and country, defaults first", async () => {
+        const { hydrator, calls } = hydratorWith(
+            (call) => checkoutRoute(call) ?? shopRoute()(call)
+        );
+
+        await hydrator.createSalesChannel({ name: "beauty", description: "" });
+
+        expect(salesChannelPayload(calls)).toMatchObject({
+            paymentMethodId: "pay-id",
+            shippingMethodId: "ship-id",
+            countryId: "country-id",
+            paymentMethods: [{ id: "pay-id" }, { id: "cash-id" }],
+            shippingMethods: [{ id: "ship-id" }, { id: "express-id" }],
+            countries: [{ id: "country-id" }, { id: "de-id" }, { id: "us-id" }],
+        });
+    });
+
+    test("asks only for active entities and the checkout countries", async () => {
+        const { hydrator, calls } = hydratorWith(shopRoute());
+        await hydrator.createSalesChannel({ name: "beauty", description: "" });
+
+        const active = { type: "equals", field: "active", value: true };
+        const filterOf = (path: string) =>
+            calls.find((c) => c.operation.endsWith(path))?.params.body;
+        expect(filterOf("/search/payment-method")).toEqual({ limit: 500, filter: [active] });
+        expect(filterOf("/search/shipping-method")).toEqual({ limit: 500, filter: [active] });
+        expect(filterOf("/search/country")).toEqual({
+            limit: 500,
+            filter: [active, { type: "equalsAny", field: "iso", value: "US|DE|AT|CH|FR|NL|GB" }],
+        });
+    });
+
+    test("an existing generated SalesChannel gets only the missing assignments", async () => {
+        const { hydrator, calls } = hydratorWith(existingStoreRoute());
+
+        const result = await hydrator.createSalesChannel({ name: "beauty", description: "" });
+
+        expect(result.isNew).toBe(false);
+        expect(syncOps(calls)).toEqual([
+            {
+                entity: "sales_channel",
+                action: "upsert",
+                payload: [
+                    {
+                        id: "beauty-id",
+                        paymentMethods: [{ id: "cash-id" }],
+                        shippingMethods: [{ id: "express-id" }],
+                        countries: [{ id: "de-id" }, { id: "us-id" }],
+                    },
+                ],
+            },
+        ]);
+    });
+
+    test("writes nothing when every assignment exists", async () => {
+        const { hydrator, calls } = hydratorWith(
+            existingStoreRoute({
+                paymentMethods: [{ id: "pay-id" }, { id: "cash-id" }, { id: "plugin-id" }],
+                shippingMethods: [{ id: "ship-id" }, { id: "express-id" }],
+                countries: [{ id: "country-id" }, { id: "de-id" }, { id: "us-id" }],
+            })
+        );
+
+        expect(await hydrator.ensureCheckoutAssignments("beauty-id")).toBe(0);
+        expect(syncOps(calls)).toEqual([]);
+    });
+
+    test("never changes a SalesChannel the generator did not create", async () => {
+        const { hydrator, calls } = hydratorWith(
+            existingStoreRoute({ navigationCategory: { id: "nav-id", name: "Home" } })
+        );
+
+        await hydrator.createSalesChannel({ name: "beauty", description: "" });
+
+        expect(syncOps(calls)).toEqual([]);
+    });
+
+    test("does nothing for an unknown SalesChannel", async () => {
+        const { hydrator, calls } = hydratorWith(() => undefined);
+        expect(await hydrator.ensureCheckoutAssignments("gone")).toBe(0);
+        expect(calls).toHaveLength(1);
+    });
+});

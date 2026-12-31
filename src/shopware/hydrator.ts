@@ -23,7 +23,9 @@ import type {
 } from "../types/index.js";
 import type { Schemas } from "./admin-client.js";
 import type { SearchResult, SyncOperation } from "./api-types.js";
+import type { CheckoutAssignments } from "./checkout-assignments.js";
 import type { SalesChannelCloneSource } from "./client.js";
+import type { StandardTax } from "./tax.js";
 
 import {
     buildCustomFieldConfig,
@@ -43,8 +45,17 @@ import {
     productNumberFor,
     validateSubdomainName,
 } from "../utils/index.js";
+import {
+    CHECKOUT_COUNTRY_ISOS,
+    isGeneratedSalesChannel,
+    missingAssignments,
+    rootCategoryName,
+    withDefaults,
+    worksWithoutSetup,
+} from "./checkout-assignments.js";
 import { ShopwareClient, toCloneSource } from "./client.js";
 import { DISABLE_INDEXING } from "./indexing.js";
+import { netFromGross } from "./tax.js";
 
 interface SalesChannelDomainPayload {
     id: string;
@@ -160,20 +171,22 @@ function newSalesChannelFrom(
     };
 }
 
-/** Sync payload for a new SalesChannel with its domains, languages and currencies */
+/** Sync payload for a new SalesChannel with its domains, languages, currencies and checkout */
 function salesChannelPayload(
     salesChannel: NewSalesChannel,
-    domains: SalesChannelDomainPayload[]
+    domains: SalesChannelDomainPayload[],
+    available: CheckoutAssignments
 ): Record<string, unknown> {
     const { snippetSetId: _snippetSetId, isNew: _isNew, ...fields } = salesChannel;
+    const checkout = withDefaults(salesChannel, available);
     return {
         ...fields,
         active: true,
         languages: uniqueIds(domains.map((d) => d.languageId)),
         currencies: uniqueIds(domains.map((d) => d.currencyId)),
-        paymentMethods: [{ id: salesChannel.paymentMethodId }],
-        shippingMethods: [{ id: salesChannel.shippingMethodId }],
-        countries: [{ id: salesChannel.countryId }],
+        paymentMethods: uniqueIds(checkout.paymentMethods),
+        shippingMethods: uniqueIds(checkout.shippingMethods),
+        countries: uniqueIds(checkout.countries),
         domains,
     };
 }
@@ -658,8 +671,8 @@ export class ShopwareHydrator extends ShopwareClient {
 
         const hasTieredProducts = products.some((p) => p.hasTieredPricing);
 
-        const [taxId, currencyId, deliveryTimeIds, ruleId, unitIds] = await Promise.all([
-            this.getStandardTaxId(),
+        const [tax, currencyId, deliveryTimeIds, ruleId, unitIds] = await Promise.all([
+            this.getStandardTax(),
             this.getDefaultCurrencyId(),
             this.getDeliveryTimeIds(),
             hasTieredProducts ? this.getAlwaysValidRuleId() : Promise.resolve(null),
@@ -673,7 +686,7 @@ export class ShopwareHydrator extends ShopwareClient {
         ]);
 
         const upload: ProductUploadContext = {
-            taxId,
+            tax,
             currencyId,
             deliveryTimeIds,
             ruleId,
@@ -754,7 +767,7 @@ export class ShopwareHydrator extends ShopwareClient {
             return false;
         }
 
-        const taxId = await this.getStandardTaxId();
+        const tax = await this.getStandardTax();
         const salesChannel = await this.getStandardSalesChannel(salesChannelName);
 
         let currencyId = salesChannel.currencyId;
@@ -779,12 +792,12 @@ export class ShopwareHydrator extends ShopwareClient {
                 name: p.name,
                 description: p.description,
                 stock: p.stock,
-                taxId: taxId,
+                taxId: tax.id,
                 price: [
                     {
                         currencyId: currencyId,
                         gross: p.price,
-                        net: p.price,
+                        net: netFromGross(p.price, tax.taxRate),
                         linked: true,
                     },
                 ],
@@ -894,7 +907,8 @@ export class ShopwareHydrator extends ShopwareClient {
 
     /**
      * Create or get existing SalesChannel cloned from Storefront.
-     * If a SalesChannel with the same name already exists, returns the existing one.
+     * If a SalesChannel with the same name already exists, returns the existing one. When the
+     * generator created it, missing payment methods, shipping methods and countries are added.
      *
      * @param input - SalesChannel creation input
      * @returns The SalesChannel with full details (created or existing)
@@ -914,14 +928,16 @@ export class ShopwareHydrator extends ShopwareClient {
             logger.info(`Using existing SalesChannel "${existing.name}" (ID: ${existing.id})`, {
                 cli: true,
             });
+            await this.ensureCheckoutAssignments(existing.id);
             return { ...existing, isNew: false };
         }
 
-        // Get Storefront config, USD and the extra language domains in parallel
-        const [storefront, usdResult, rootCategory] = await Promise.all([
+        // Get Storefront config, USD, root category and checkout options in parallel
+        const [storefront, usdResult, rootCategory, checkout] = await Promise.all([
             this.getFullSalesChannel("Storefront"),
             this.getCurrencyId("USD").catch(() => null),
             this.createRootCategory(sanitizedName),
+            this.findCheckoutAssignments(),
         ]);
 
         await this.clearReusedRootCategory(rootCategory);
@@ -945,7 +961,7 @@ export class ShopwareHydrator extends ShopwareClient {
             {
                 entity: "sales_channel",
                 action: "upsert",
-                payload: [salesChannelPayload(salesChannel, domains)],
+                payload: [salesChannelPayload(salesChannel, domains, checkout)],
             },
         ]);
 
@@ -956,6 +972,105 @@ export class ShopwareHydrator extends ShopwareClient {
 
         await this.assignStorefrontTheme(storefront.id, salesChannel.id);
         return salesChannel;
+    }
+
+    /**
+     * Add the payment methods, shipping methods and countries an older generated SalesChannel
+     * lacks, so it can receive orders. Never removes an assignment and never changes a
+     * SalesChannel the generator did not create. Returns the number of added assignments.
+     */
+    async ensureCheckoutAssignments(salesChannelId: string): Promise<number> {
+        const { data } = await this.getClient().invoke(
+            "searchSalesChannel post /search/sales-channel",
+            {
+                body: {
+                    limit: 1,
+                    filter: [{ type: "equals", field: "id", value: salesChannelId }],
+                    associations: {
+                        navigationCategory: {},
+                        paymentMethods: {},
+                        shippingMethods: {},
+                        countries: {},
+                    },
+                },
+            }
+        );
+        const salesChannel = (data as SearchResult<Schemas["SalesChannel"]>).data?.[0];
+        if (!salesChannel) return 0;
+
+        if (!isGeneratedSalesChannel(salesChannel.name, salesChannel.navigationCategory?.name)) {
+            logger.info(
+                `SalesChannel "${salesChannel.name}" was not created by the generator - payment, shipping and countries stay as they are`,
+                { cli: true }
+            );
+            return 0;
+        }
+
+        const missing = missingAssignments(salesChannel, await this.findCheckoutAssignments());
+        return this.addCheckoutAssignments(salesChannelId, missing);
+    }
+
+    /** Assignments are many-to-many rows: an upsert adds the given ones and keeps the others */
+    private async addCheckoutAssignments(
+        salesChannelId: string,
+        missing: CheckoutAssignments
+    ): Promise<number> {
+        const { paymentMethods, shippingMethods, countries } = missing;
+        const added = paymentMethods.length + shippingMethods.length + countries.length;
+        if (added === 0) return 0;
+
+        await this.sync([
+            {
+                entity: "sales_channel",
+                action: "upsert",
+                payload: [
+                    {
+                        id: salesChannelId,
+                        paymentMethods: uniqueIds(paymentMethods),
+                        shippingMethods: uniqueIds(shippingMethods),
+                        countries: uniqueIds(countries),
+                    },
+                ],
+            },
+        ]);
+        logger.info(
+            `✓ Added ${paymentMethods.length} payment methods, ${shippingMethods.length} shipping methods and ${countries.length} countries to the SalesChannel`,
+            { cli: true }
+        );
+        return added;
+    }
+
+    /** Active payment methods that work without setup, shipping methods and checkout countries */
+    private async findCheckoutAssignments(): Promise<CheckoutAssignments> {
+        const active = { type: "equals", field: "active", value: true } as const;
+        const isos = {
+            type: "equalsAny",
+            field: "iso",
+            value: CHECKOUT_COUNTRY_ISOS.join("|"),
+        } as const;
+        const client = this.getClient();
+        const [payment, shipping, country] = await Promise.all([
+            client.invoke("searchPaymentMethod post /search/payment-method", {
+                body: { limit: 500, filter: [active] },
+            }),
+            client.invoke("searchShippingMethod post /search/shipping-method", {
+                body: { limit: 500, filter: [active] },
+            }),
+            client.invoke("searchCountry post /search/country", {
+                body: { limit: 500, filter: [active, isos] },
+            }),
+        ]);
+        const paymentMethods = (payment.data as SearchResult<Schemas["PaymentMethod"]>).data ?? [];
+        const shippingMethods =
+            (shipping.data as SearchResult<Schemas["ShippingMethod"]>).data ?? [];
+        const countries = (country.data as SearchResult<Schemas["Country"]>).data ?? [];
+        return {
+            paymentMethods: paymentMethods
+                .filter((method) => worksWithoutSetup(method.handlerIdentifier))
+                .map((method) => method.id),
+            shippingMethods: shippingMethods.map((method) => method.id),
+            countries: countries.map((c) => c.id),
+        };
     }
 
     /** A reused root category keeps no children from an earlier run */
@@ -1093,8 +1208,7 @@ export class ShopwareHydrator extends ShopwareClient {
      * (children will be deleted when creating the new category tree).
      */
     async createRootCategory(name: string): Promise<{ id: string; name: string; isNew: boolean }> {
-        const displayName = capitalizeString(name);
-        const categoryName = `${displayName} Demo-Store`;
+        const categoryName = rootCategoryName(name);
 
         // Check if a root category with this name already exists
         const { data: searchData } = await this.getClient().invoke(
@@ -1560,6 +1674,30 @@ export class ShopwareHydrator extends ShopwareClient {
         }
     }
 
+    /** Of the given property options, the IDs of those that already show an uploaded image */
+    async findOptionIdsWithImage(optionIds: string[]): Promise<Set<string>> {
+        if (!this.isAuthenticated() || optionIds.length === 0) return new Set();
+
+        const { data } = await this.getClient().invoke(
+            "searchPropertyGroupOption post /search/property-group-option",
+            {
+                body: {
+                    filter: [
+                        { type: "equalsAny", field: "id", value: optionIds.join("|") },
+                        {
+                            type: "not",
+                            operator: "and",
+                            queries: [{ type: "equals", field: "media.fileName", value: null }],
+                        },
+                    ],
+                    limit: optionIds.length,
+                },
+            }
+        );
+        const options = (data as SearchResult<Schemas["PropertyGroupOption"]>).data ?? [];
+        return new Set(options.map((option) => option.id));
+    }
+
     /**
      * Update a property option with a media ID (and clear hex code)
      */
@@ -1639,10 +1777,14 @@ interface DirectProductInput {
     ogDescription?: string;
 }
 
-/** Shop lookups shared by every product of one upload */
-interface ProductUploadContext {
-    taxId: string;
+/** What a price needs from the shop */
+interface PriceContext {
+    tax: StandardTax;
     currencyId: string;
+}
+
+/** Shop lookups shared by every product of one upload */
+interface ProductUploadContext extends PriceContext {
     deliveryTimeIds: string[];
     ruleId: string | null;
     unitIds: Map<string, string>;
@@ -1652,8 +1794,8 @@ interface ProductUploadContext {
 
 const roundPrice = (value: number): number => Math.round(value * 100) / 100;
 
-function linkedPrice(currencyId: string, gross: number): PricePayload {
-    return { currencyId, gross, net: gross, linked: true };
+function linkedPrice({ tax, currencyId }: PriceContext, gross: number): PricePayload {
+    return { currencyId, gross, net: netFromGross(gross, tax.taxRate), linked: true };
 }
 
 /**
@@ -1670,16 +1812,16 @@ function visibilityId(productId: string, salesChannelId: string): string {
  * style sends no regulation price, so the list price line shows.
  * Re-runs send the whole price, so a style change removes the old regulation price.
  */
-function productPrice(p: DirectProductInput, currencyId: string): PricePayload {
-    const price = linkedPrice(currencyId, p.price);
+function productPrice(p: DirectProductInput, context: PriceContext): PricePayload {
+    const price = linkedPrice(context, p.price);
     if (!p.hasSalesPrice || !p.salePercentage) return price;
 
     const listPrice = roundPrice(p.price / (1 - p.salePercentage));
-    const withListPrice = { ...price, listPrice: linkedPrice(currencyId, listPrice) };
+    const withListPrice = { ...price, listPrice: linkedPrice(context, listPrice) };
     if (p.salePriceStyle === "list-price") return withListPrice;
     return {
         ...withListPrice,
-        regulationPrice: linkedPrice(currencyId, roundPrice((p.price + listPrice) / 2)),
+        regulationPrice: linkedPrice(context, roundPrice((p.price + listPrice) / 2)),
     };
 }
 
@@ -1697,14 +1839,14 @@ const PRICE_TIERS: Array<{ quantityStart: number; quantityEnd?: number; factor: 
 function tieredPrices(
     p: DirectProductInput,
     ruleId: string,
-    currencyId: string
+    context: PriceContext
 ): TieredPricePayload[] {
     return PRICE_TIERS.map((tier, index) => ({
         id: p.id.slice(0, -1) + index.toString(16),
         ruleId,
         quantityStart: tier.quantityStart,
         ...(tier.quantityEnd !== undefined && { quantityEnd: tier.quantityEnd }),
-        price: [linkedPrice(currencyId, roundPrice(p.price * tier.factor))],
+        price: [linkedPrice(context, roundPrice(p.price * tier.factor))],
     }));
 }
 
@@ -1783,8 +1925,7 @@ function propertyAndTierFields(
 ): Partial<ProductSyncPayload> {
     return {
         ...(p.options?.length && { properties: p.options.map((option) => ({ id: option.id })) }),
-        ...(p.hasTieredPricing &&
-            ctx.ruleId && { prices: tieredPrices(p, ctx.ruleId, ctx.currencyId) }),
+        ...(p.hasTieredPricing && ctx.ruleId && { prices: tieredPrices(p, ctx.ruleId, ctx) }),
     };
 }
 
@@ -1798,8 +1939,8 @@ function buildDirectProductPayload(
         name: p.name,
         description: p.description,
         stock: p.stock,
-        taxId: ctx.taxId,
-        price: [productPrice(p, ctx.currencyId)],
+        taxId: ctx.tax.id,
+        price: [productPrice(p, ctx)],
         visibilities: [
             {
                 id: visibilityId(p.id, ctx.salesChannelId),

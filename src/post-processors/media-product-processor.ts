@@ -29,6 +29,7 @@ import {
     MEDIA_SHOWCASE_FILES,
     MEDIA_SHOWCASE_PRODUCT,
 } from "../fixtures/index.js";
+import { netFromGross } from "../shopware/tax.js";
 import { deterministicUUID, logger } from "../utils/index.js";
 
 /** Deterministic ID of the showcase product (same on every shop) */
@@ -155,8 +156,8 @@ class MediaProductProcessorImpl implements PostProcessor {
             return;
         }
 
-        const [taxId, currencyId] = await Promise.all([
-            context.api.getStandardTaxId(),
+        const [tax, currencyId] = await Promise.all([
+            context.api.getStandardTax(),
             context.api.getDefaultCurrencyId(),
         ]);
         const { price } = MEDIA_SHOWCASE_PRODUCT;
@@ -166,8 +167,15 @@ class MediaProductProcessorImpl implements PostProcessor {
             name: MEDIA_SHOWCASE_PRODUCT.name,
             description: MEDIA_SHOWCASE_PRODUCT.description,
             stock: 9999,
-            taxId,
-            price: [{ currencyId, gross: price, net: price, linked: false }],
+            taxId: tax.id,
+            price: [
+                {
+                    currencyId,
+                    gross: price,
+                    net: netFromGross(price, tax.taxRate),
+                    linked: true,
+                },
+            ],
             active: true,
             // Immutable in Shopware: must be set on create
             ...(context.shopware.supports("productType") && { type: "physical" }),

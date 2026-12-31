@@ -49,6 +49,14 @@ function fakeShopware(overrides: Partial<CleanupShopware> = {}): FakeShopware {
                 errors: [],
             };
         },
+        findStoreDependents: async (id) => {
+            calls.push(`find-dependents:${id}`);
+            return { orders: [], customers: [], newsletterRecipientIds: [], reviewIds: [] };
+        },
+        deleteStoreDependents: async (id) => {
+            calls.push(`dependents:${id}`);
+            return { orders: 0, customers: 0, newsletterRecipients: 0, reviews: 0, errors: [] };
+        },
         deleteProductsByIds: async (ids) => {
             calls.push(`products-by-id:${ids.join(",")}`);
             return ids.length;
@@ -170,9 +178,71 @@ describe("cleanup-service", () => {
             deps
         );
 
-        expect(shopware.calls).toEqual([]);
+        // Only the lookup of the orders and customers that go with the SalesChannel
+        expect(shopware.calls).toEqual(["find-dependents:sc-garden"]);
         expect(lines).toContain("[DRY RUN] Would delete:");
         expect(lines).toContain("  - The SalesChannel and its root category");
+        expect(lines).toContain("  - All its orders and customers, also the ones added by hand");
+    });
+
+    test("deletes orders and customers before products and SalesChannel", async () => {
+        await cleanupSalesChannelData({ ...BASE, full: true, deleteSalesChannel: true }, deps);
+
+        expect(shopware.calls).toEqual([
+            "find-dependents:sc-garden",
+            "find-media:garden",
+            `processors:sc-garden:${registry.getNames().join(",")}:false`,
+            "dependents:sc-garden",
+            "products-by-id:",
+            "core:true:",
+            "media:media-1,media-2",
+        ]);
+    });
+
+    test("keeps products and SalesChannel when an order could not be deleted", async () => {
+        const base = fakeShopware();
+        shopware = {
+            ...base,
+            deleteStoreDependents: async () => ({
+                orders: 0,
+                customers: 0,
+                newsletterRecipients: 0,
+                reviews: 0,
+                errors: ["1 order(s) were kept"],
+            }),
+        };
+
+        const lines = await cleanupSalesChannelData({ ...BASE, deleteSalesChannel: true }, deps);
+
+        expect(errors(lines)).toEqual([
+            "Error: Orders and customers not fully deleted: 1 order(s) were kept",
+        ]);
+        expect(shopware.calls).toEqual(["find-dependents:sc-garden", "find-media:garden"]);
+    });
+
+    test("deletes nothing when the orders cannot be looked up", async () => {
+        shopware = fakeShopware({
+            findStoreDependents: async () => {
+                throw new Error("search down");
+            },
+        });
+
+        const lines = await cleanupSalesChannelData(
+            { ...BASE, full: true, deleteSalesChannel: true },
+            deps
+        );
+
+        expect(errors(lines)).toEqual(["Error: Nothing deleted, store check failed: search down"]);
+        expect(shopware.calls).toEqual([]);
+    });
+
+    test("does not look for orders of a SalesChannel that is already gone", async () => {
+        await cleanupSalesChannelData(
+            { ...BASE, salesChannel: "gone", deleteSalesChannel: true },
+            deps
+        );
+
+        expect(shopware.calls.some((call) => call.includes("dependents"))).toBe(false);
     });
 
     test("full dry run passes dryRun to the processors and skips the core cleanup", async () => {
@@ -272,9 +342,11 @@ describe("cleanup-service", () => {
         );
 
         expect(shopware.calls).toEqual([
+            "find-dependents:sc-garden",
             "find-groups:garden",
             "find-media:garden",
             `processors:sc-garden:${registry.getNames().join(",")}:false`,
+            "dependents:sc-garden",
             "products-by-id:",
             "core:true:group-1",
             "media:media-1,media-2",
@@ -376,6 +448,11 @@ describe("cleanup-service", () => {
             "=== Core Cleanup ===",
             "Delete SalesChannel: Yes",
             "Delete property groups: Yes",
+            "Deleted with the SalesChannel:",
+            "  Orders: 0 (0 added by hand)",
+            "  Customers: 0 (0 added by hand)",
+            "  Newsletter recipients: 0",
+            "  Reviews: 0",
             "=== Core Cleanup Complete ===",
             "Products deleted: 5",
             "Categories deleted: 3",

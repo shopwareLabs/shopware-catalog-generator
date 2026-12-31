@@ -46,6 +46,7 @@
 # - Reviews: reviews (spread across the SalesChannel languages)
 # - CMS homepage: customers, promotions, cross-selling, cms-home (one group: the homepage only
 #   shows the credentials, promotion codes and cross-selling of processors in the same run)
+# - Orders: orders (existing demo orders are skipped)
 # - CMS element pages: cms-text, cms-images, cms-video, cms-text-images, cms-commerce, cms-form,
 #   cms-footer-pages
 # - Images: images (upload pre-generated product + category images)
@@ -431,24 +432,8 @@ trap cleanup EXIT
 if [ -n "$CLEANUP_ONLY" ]; then
     echo "Running cleanup for $CLEANUP_ONLY..."
 
-    # Cleanup CMS processors first (reverse order)
-    echo "  Cleaning up CMS processors..."
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=cms-testing || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=cms-text,cms-images,cms-video,cms-text-images,cms-commerce,cms-form || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=cms-home || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=images || true
-
-    # Cleanup digital product, cross-selling, customers, promotions, theme
-    echo "  Cleaning up digital product, cross-selling, customers, promotions, theme..."
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=digital-product || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=cross-selling || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=customers || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=promotions || true
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --processors=theme || true
-
-    # Cleanup SalesChannel and data
-    echo "  Cleaning up SalesChannel..."
-    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --delete || echo "Cleanup skipped (nothing to clean)"
+    # Every processor cleanup, then products, categories, orders, customers and the SalesChannel
+    bun run cleanup -- --salesChannel="$CLEANUP_ONLY" --full --delete || echo "Cleanup incomplete, see the errors above"
 
     # Safely remove property groups no longer used by any product
     echo "  Cleaning up unused property groups..."
@@ -575,6 +560,7 @@ else
         "manufacturers,variants,variant-images"
         "reviews"
         "customers,promotions,cross-selling,cms-home"
+        "orders"
         "cms-text,cms-images,cms-video,cms-text-images,cms-commerce,cms-form,cms-footer-pages"
         "images"
         "digital-product,media-product"

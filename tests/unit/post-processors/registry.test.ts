@@ -94,8 +94,8 @@ describe("PostProcessor Registry", () => {
 
     test("getAll returns all processors", () => {
         const all = registry.getAll();
-        // 9 CMS processors + 12 other processors = 21 total
-        expect(all.length).toBe(21);
+        // 9 CMS processors + 13 other processors = 22 total
+        expect(all.length).toBe(22);
         expect(all.map((p) => p.name)).toContain("variant-images");
         expect(all.map((p) => p.name)).toContain("media-product");
         expect(all.map((p) => p.name)).toContain("cms-video");
@@ -105,6 +105,7 @@ describe("PostProcessor Registry", () => {
         expect(all.map((p) => p.name)).toContain("digital-product");
         expect(all.map((p) => p.name)).toContain("images");
         expect(all.map((p) => p.name)).toContain("manufacturers");
+        expect(all.map((p) => p.name)).toContain("orders");
         expect(all.map((p) => p.name)).toContain("reviews");
         expect(all.map((p) => p.name)).toContain("variants");
     });
@@ -857,6 +858,60 @@ describe("runProcessors ordering (characterization)", () => {
         expect(results.map((r) => r.name)).toEqual(["cl-second", "cl-first"]);
         expect(results[0]?.deleted).toBe(1);
         expect(results[0]?.durationMs).toBeLessThan(99999);
+    });
+
+    /** Names in the order their cleanup ran */
+    async function cleanupOrder(
+        dependencies: Record<string, string[]>,
+        selected: string[]
+    ): Promise<string[]> {
+        const calls: string[] = [];
+        const processors = Object.entries(dependencies).map(([name, dependsOn]) => ({
+            ...fake(name, dependsOn, []),
+            cleanup: async () => {
+                calls.push(name);
+                return { name, deleted: 0, errors: [], durationMs: 0 };
+            },
+        }));
+        await withFakeProcessors(processors, () =>
+            cleanupProcessors(createMockContext(), selected)
+        );
+        return calls;
+    }
+
+    test("cleanupProcessors cleans dependents before their dependencies", async () => {
+        const chain = { "co-a": [], "co-b": ["co-a"], "co-c": ["co-b"] };
+        expect(await cleanupOrder(chain, ["co-a", "co-b", "co-c"])).toEqual([
+            "co-c",
+            "co-b",
+            "co-a",
+        ]);
+        expect(await cleanupOrder(chain, ["co-b", "co-a"])).toEqual(["co-b", "co-a"]);
+    });
+
+    test("cleanupProcessors keeps the selection order of unrelated processors", async () => {
+        const mixed = { "co-x": [], "co-base": [], "co-y": [], "co-top": ["co-base"] };
+        expect(await cleanupOrder(mixed, ["co-x", "co-base", "co-y", "co-top"])).toEqual([
+            "co-x",
+            "co-top",
+            "co-base",
+            "co-y",
+        ]);
+        expect(await cleanupOrder(mixed, ["co-x", "co-top", "co-y", "co-base"])).toEqual([
+            "co-x",
+            "co-top",
+            "co-y",
+            "co-base",
+        ]);
+    });
+
+    test("cleanupProcessors ignores unselected dependencies and cleans a repeated name once", async () => {
+        const pair = { "co-base": [], "co-top": ["co-base", "co-missing"] };
+        expect(await cleanupOrder(pair, ["co-top"])).toEqual(["co-top"]);
+        expect(await cleanupOrder(pair, ["co-base", "co-top", "co-base"])).toEqual([
+            "co-top",
+            "co-base",
+        ]);
     });
 
     test("refuses to register a processor name twice", () => {

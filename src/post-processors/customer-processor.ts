@@ -5,6 +5,8 @@
  * without manual registration. Includes a B2B customer group with net pricing
  * to demonstrate Shopware's customer group feature.
  *
+ * Also uploads the customers planned in the blueprint (planned-customers.ts).
+ *
  * Credentials are also displayed on the homepage (via home-processor.ts).
  */
 
@@ -17,9 +19,12 @@ import type {
     PostProcessorResult,
 } from "./index.js";
 
+import { CUSTOMER_TAGS } from "../fixtures/customer-data.js";
 import { B2B_CUSTOMER_GROUP, DEMO_CUSTOMERS, DEMO_PASSWORD } from "../fixtures/demo-customers.js";
 import { generateUUID, logger } from "../utils/index.js";
-import { errorMessage } from "./processor-utils.js";
+import { deleteUnusedDemoTags, excludeIds } from "./demo-tags.js";
+import { findOwnCustomerIds, uploadPlannedCustomers } from "./planned-customers.js";
+import { errorMessage, syncInChunks } from "./processor-utils.js";
 
 /** Reference IDs every demo customer needs */
 interface CustomerReferences {
@@ -37,6 +42,12 @@ export interface CustomerPayloadRefs {
     languageId: string;
     salutationId: string;
     countryId: string;
+}
+
+/** Names of the tags our customers can have. The fixture covers a missing cached blueprint. */
+function customerTagNames(context: PostProcessorContext): string[] {
+    const planned = (context.blueprint.customers ?? []).flatMap((customer) => customer.tags);
+    return [...CUSTOMER_TAGS.any, ...CUSTOMER_TAGS.business, ...planned];
 }
 
 interface CustomerTally {
@@ -87,20 +98,20 @@ export function buildCustomerPayload(
 
 class CustomerProcessorImpl implements PostProcessor {
     readonly name = "customers";
-    readonly description = "Create demo customer accounts with B2B customer group";
+    readonly description = "Create demo customers with addresses, tags and a B2B customer group";
     readonly dependsOn: string[] = [];
 
     async process(context: PostProcessorContext): Promise<PostProcessorResult> {
         const errors: string[] = [];
 
         if (context.options.dryRun) {
-            logger.info(
-                `    [DRY RUN] Would create ${DEMO_CUSTOMERS.length} demo customers and B2B group`,
-                { cli: true }
-            );
+            const count = DEMO_CUSTOMERS.length + (context.blueprint.customers?.length ?? 0);
+            logger.info(`    [DRY RUN] Would create ${count} demo customers and B2B group`, {
+                cli: true,
+            });
             return {
                 name: this.name,
-                processed: DEMO_CUSTOMERS.length,
+                processed: count,
                 skipped: 0,
                 errors: [],
                 durationMs: 0,
@@ -155,6 +166,18 @@ class CustomerProcessorImpl implements PostProcessor {
 
         await this.upgradeToBusinessAccounts(context, existingCustomers);
         await this.syncNewCustomers(context, payloads, tally);
+
+        const planned = await uploadPlannedCustomers(context, {
+            defaultGroupId: refs.defaultGroupId,
+            b2bGroupId,
+            paymentMethodId: refs.paymentMethodId,
+            languageId: await this.getLanguageId(context),
+            defaultCountryId: refs.countryId,
+            salutations: refs.salutations,
+        });
+        tally.processed += planned.created;
+        tally.skipped += planned.skipped;
+        tally.errors.push(...planned.errors);
     }
 
     /** Reference IDs every demo customer needs, or the error why they are missing */
@@ -219,13 +242,10 @@ class CustomerProcessorImpl implements PostProcessor {
     ): Promise<void> {
         if (payloads.length === 0 || !context.api) return;
 
-        await context.api.syncEntities({
-            "create-customers": {
-                entity: "customer",
-                action: "upsert",
-                payload: payloads,
-            },
-        });
+        await context.api.syncEntities(
+            { "create-customers": { entity: "customer", action: "upsert", payload: payloads } },
+            { skipFlows: true }
+        );
         tally.processed = payloads.length;
         logger.info(`    ✓ Created ${tally.processed} demo customer accounts`, { cli: true });
     }
@@ -234,76 +254,78 @@ class CustomerProcessorImpl implements PostProcessor {
         const errors: string[] = [];
         let deleted = 0;
 
-        if (context.options.dryRun) {
-            logger.info("    [DRY RUN] Would delete demo customer accounts and B2B group", {
-                cli: true,
-            });
-            return { name: this.name, deleted: 0, errors: [], durationMs: 0 };
-        }
-
         if (!context.api) {
             errors.push("API helpers not available - cannot perform cleanup");
             return { name: this.name, deleted: 0, errors, durationMs: 0 };
         }
 
         try {
-            // Find and delete demo customers by email
-            const emails = DEMO_CUSTOMERS.map((c) => c.email);
-            const customers = await context.api.searchEntities<{ id: string; email: string }>(
-                "customer",
-                [
-                    {
-                        type: "equalsAny",
-                        field: "email",
-                        value: emails,
-                    },
-                    {
-                        type: "equals",
-                        field: "salesChannelId",
-                        value: context.salesChannelId,
-                    },
-                ],
-                { limit: emails.length }
-            );
-
-            if (customers.length > 0) {
-                const customerIds = customers.map((c) => c.id);
-                await context.api.deleteEntities("customer", customerIds);
-                deleted += customerIds.length;
-                logger.info(`    ✓ Deleted ${customerIds.length} demo customers`, { cli: true });
-            }
-
-            // Delete B2B customer group if no customers remain in it
-            const b2bGroupId = await context.api.findByName(
-                "customer-group",
-                B2B_CUSTOMER_GROUP.name
-            );
-
-            if (b2bGroupId) {
-                const remainingB2b = await context.api.searchEntities<{ id: string }>(
-                    "customer",
-                    [{ type: "equals", field: "groupId", value: b2bGroupId }],
-                    { limit: 1 }
+            const customerIds = await this.deleteOwnCustomers(context, errors);
+            const groups = await this.deleteUnusedB2bGroup(context, customerIds);
+            const tags = await deleteUnusedDemoTags(context, customerTagNames(context), {
+                entity: "customer",
+                ids: customerIds,
+            });
+            deleted = customerIds.length + groups + tags;
+            if (context.options.dryRun) {
+                logger.info(
+                    `    [DRY RUN] Would delete ${customerIds.length} demo customers, ${groups} customer groups and ${tags} tags`,
+                    { cli: true }
                 );
-
-                if (remainingB2b.length === 0) {
-                    await context.api.deleteEntities("customer_group", [b2bGroupId]);
-                    deleted++;
-                    logger.info(`    ✓ Deleted B2B customer group (no remaining customers)`, {
-                        cli: true,
-                    });
-                } else {
-                    logger.info(
-                        `    ⊘ Keeping B2B group (still has customers in other SalesChannels)`,
-                        { cli: true }
-                    );
-                }
             }
         } catch (error) {
             errors.push(`Customer cleanup failed: ${errorMessage(error)}`);
         }
 
         return { name: this.name, deleted, errors, durationMs: 0 };
+    }
+
+    /** IDs of the deleted customers, in a dry run of those that would be deleted */
+    private async deleteOwnCustomers(
+        context: PostProcessorContext,
+        errors: string[]
+    ): Promise<string[]> {
+        const ids = await findOwnCustomerIds(context);
+        if (context.options.dryRun || ids.length === 0) return ids;
+
+        const rows = ids.map((id) => ({ id }));
+        const sync = await syncInChunks(
+            context,
+            "delete-demo-customers",
+            "customer",
+            "delete",
+            rows,
+            { skipFlows: true }
+        );
+        errors.push(...sync.errors);
+        logger.info(`    ✓ Deleted ${sync.written} demo customers`, { cli: true });
+
+        const failed = new Set(sync.failedRows.map((row) => row.id));
+        return ids.filter((id) => !failed.has(id));
+    }
+
+    /** Delete the B2B group if only `leavingIds` are in it. Returns the number of deleted groups. */
+    private async deleteUnusedB2bGroup(
+        context: PostProcessorContext,
+        leavingIds: string[]
+    ): Promise<number> {
+        const groupId = await context.api.findByName("customer-group", B2B_CUSTOMER_GROUP.name);
+        if (!groupId) return 0;
+
+        const remaining = await context.api.searchEntities<{ id: string }>(
+            "customer",
+            [{ type: "equals", field: "groupId", value: groupId }, ...excludeIds(leavingIds)],
+            { limit: 1 }
+        );
+        if (remaining.length > 0) {
+            logger.info("    ⊘ Keeping B2B group (still has customers)", { cli: true });
+            return 0;
+        }
+        if (context.options.dryRun) return 1;
+
+        await context.api.deleteEntities("customer_group", [groupId]);
+        logger.info(`    ✓ Deleted B2B customer group (no remaining customers)`, { cli: true });
+        return 1;
     }
 
     private async getSalutationIds(context: PostProcessorContext): Promise<Map<string, string>> {
@@ -426,13 +448,16 @@ class CustomerProcessorImpl implements PostProcessor {
         const upgrades = buildBusinessAccountUpgrades(existingCustomers);
         if (upgrades.length === 0 || !context.api) return;
 
-        await context.api.syncEntities({
-            "upgrade-business-customers": {
-                entity: "customer",
-                action: "upsert",
-                payload: upgrades.map((upgrade) => upgrade.payload),
+        await context.api.syncEntities(
+            {
+                "upgrade-business-customers": {
+                    entity: "customer",
+                    action: "upsert",
+                    payload: upgrades.map((upgrade) => upgrade.payload),
+                },
             },
-        });
+            { skipFlows: true }
+        );
         for (const upgrade of upgrades) {
             logger.info(`    ✓ Turned "${upgrade.email}" into a business account`, { cli: true });
         }

@@ -21,6 +21,17 @@ export {
 } from "./price-display.js";
 export type { PriceDisplayResult } from "./price-display.js";
 export {
+    applyAdminDemoData,
+    DEFAULT_DEMO_CUSTOMERS,
+    DEFAULT_DEMO_ORDERS,
+    formatAdminDemoData,
+    MAX_DEMO_RECORDS,
+} from "./admin-demo-data.js";
+export type { AdminDemoDataAmounts, AdminDemoDataResult } from "./admin-demo-data.js";
+export { planCustomers, resolveSignUpDate } from "./customers.js";
+export { variantOptionsAt } from "./order-stock.js";
+export { ORDER_PERIOD_DAYS, planOrders, resolveOrderDate } from "./orders.js";
+export {
     estimateHydrationCost,
     estimateTranslationCost,
     estimateTranslationSource,

@@ -3,6 +3,7 @@ import { describe, expect, mock, test } from "bun:test";
 import type { PostProcessorContext } from "../../../src/post-processors/index.js";
 import type { MockApiHelpers } from "../../mocks/index.js";
 
+import { planCustomers } from "../../../src/blueprint/customers.js";
 import {
     B2B_CUSTOMER_GROUP,
     DEMO_CUSTOMERS,
@@ -14,6 +15,8 @@ import {
     buildCustomerPayload,
     CustomerProcessor,
 } from "../../../src/post-processors/customer-processor.js";
+import { demoTagId } from "../../../src/post-processors/demo-tags.js";
+import { createTestBlueprint } from "../../helpers/blueprint-factory.js";
 import { createTestContext } from "../../helpers/post-processor-context.js";
 
 /** Context without API helpers (simulates a missing Shopware connection) */
@@ -394,6 +397,28 @@ describe("CustomerProcessor", () => {
             expect(upgradeSync).toBeUndefined();
         });
 
+        test("adds the planned customers and writes every customer without flows", async () => {
+            const { context, mockApi } = createTestContext({
+                blueprint: createTestBlueprint({ customers: planCustomers("test-store", 5) }),
+            });
+            setupSalesChannelMock(mockApi);
+            setupSalutationMock(mockApi);
+            mockApi.mockFindByName("customer-group", B2B_CUSTOMER_GROUP.name, "b2b-group-id");
+            mockApi.mockSearchResponse("customer", []);
+
+            const result = await CustomerProcessor.process(context);
+
+            expect(result).toMatchObject({ processed: DEMO_CUSTOMERS.length + 5, errors: [] });
+            const customerSyncs = mockApi
+                .getCallsByEndpoint("_action/sync")
+                .filter((call) => JSON.stringify(call.body).includes('"entity":"customer"'));
+            expect(customerSyncs).toHaveLength(2);
+            expect(customerSyncs.map((call) => call.options)).toEqual([
+                { skipFlows: true },
+                { skipFlows: true },
+            ]);
+        });
+
         test("handles API errors gracefully", async () => {
             const { context, mockApi } = createTestContext();
             setupSalesChannelMock(mockApi);
@@ -409,33 +434,66 @@ describe("CustomerProcessor", () => {
     });
 
     describe("cleanup", () => {
-        test("returns early in dry run mode", async () => {
-            const { context } = createTestContext({ dryRun: true });
+        test("dry run reports real counts and writes nothing", async () => {
+            const { context, mockApi } = createTestContext({ dryRun: true });
+            mockApi.mockSearchResponseSequence("customer", [
+                [{ id: "c1" }, { id: "c2" }], // ours
+                [], // others in the B2B group
+                [], // others with the tag
+            ]);
+            mockApi.mockFindByName("customer-group", B2B_CUSTOMER_GROUP.name, "b2b-group-id");
+            mockApi.mockSearchResponse("tag", [{ id: demoTagId("VIP"), name: "VIP" }]);
+
+            const result = await CustomerProcessor.cleanup!(context);
+
+            expect(result).toMatchObject({ deleted: 4, errors: [] });
+            expect(mockApi.getCallsByEndpoint("_action/sync")).toHaveLength(0);
+            // The customers still exist, so the group check has to leave them out
+            const [, , groupCheck] = mockApi.getCallsByEndpoint("search/customer");
+            expect(groupCheck?.body).toMatchObject({
+                _filters: [
+                    { field: "groupId", value: "b2b-group-id" },
+                    { type: "not", queries: [{ field: "id", value: ["c1", "c2"] }] },
+                ],
+            });
+        });
+
+        test("deletes customers without flows, then the empty B2B group and unused tags", async () => {
+            const { context, mockApi } = createTestContext();
+            mockApi.mockSearchResponseSequence("customer", [[{ id: "c1" }, { id: "c2" }], [], []]);
+            mockApi.mockFindByName("customer-group", B2B_CUSTOMER_GROUP.name, "b2b-group-id");
+            mockApi.mockSearchResponse("tag", [{ id: demoTagId("VIP"), name: "VIP" }]);
+
+            const result = await CustomerProcessor.cleanup!(context);
+
+            expect(result).toMatchObject({ deleted: 4, errors: [] });
+            const syncs = mockApi.getCallsByEndpoint("_action/sync");
+            expect(syncs.map((call) => Object.values(call.body as object))).toEqual([
+                [{ entity: "customer", action: "delete", payload: [{ id: "c1" }, { id: "c2" }] }],
+                [{ entity: "customer_group", action: "delete", payload: [{ id: "b2b-group-id" }] }],
+                [{ entity: "tag", action: "delete", payload: [{ id: demoTagId("VIP") }] }],
+            ]);
+            expect(syncs[0]?.options).toEqual({ skipFlows: true });
+        });
+
+        test("keeps group and tags of customers that could not be deleted", async () => {
+            const { context, mockApi } = createTestContext();
+            mockApi.mockSearchResponseSequence("customer", [
+                [{ id: "c1" }],
+                [{ id: "c1" }],
+                [{ id: "c1" }],
+            ]);
+            mockApi.mockFindByName("customer-group", B2B_CUSTOMER_GROUP.name, "b2b-group-id");
+            mockApi.mockSearchResponse("tag", [{ id: demoTagId("VIP"), name: "VIP" }]);
+            mockApi.mockPostFailure("_action/sync", new Error("customer has orders"));
 
             const result = await CustomerProcessor.cleanup!(context);
 
             expect(result.deleted).toBe(0);
-            expect(result.errors).toHaveLength(0);
-        });
-
-        test("deletes demo customers and empty B2B group", async () => {
-            const { context, mockApi } = createTestContext();
-            mockApi.mockSyncSuccess();
-            mockApi.mockSearchResponseSequence("customer", [
-                [
-                    { id: "c1", email: "customer@example.com" },
-                    { id: "c2", email: "b2b@example.com" },
-                ],
-                [],
-            ]);
-
-            mockApi.mockFindByName("customer-group", B2B_CUSTOMER_GROUP.name, "b2b-group-id");
-            mockApi.deleteEntities = mock(async () => {});
-
-            const result = await CustomerProcessor.cleanup!(context);
-
-            expect(result.deleted).toBe(3);
-            expect(result.errors).toHaveLength(0);
+            expect(result.errors).toHaveLength(1);
+            expect(result.errors[0]).toContain("customer has orders");
+            const [, , groupCheck] = mockApi.getCallsByEndpoint("search/customer");
+            expect(groupCheck?.body).toMatchObject({ _filters: [{ field: "groupId" }] });
         });
 
         test("keeps B2B group if other customers still use it", async () => {

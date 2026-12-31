@@ -14,6 +14,11 @@ import type { VariantSettingOverrides } from "../blueprint/index.js";
 import type { GenerateOptions } from "./generate-service.js";
 import type { VariantSettingArgs } from "./variant-params.js";
 
+import {
+    DEFAULT_DEMO_CUSTOMERS,
+    DEFAULT_DEMO_ORDERS,
+    MAX_DEMO_RECORDS,
+} from "../blueprint/index.js";
 import { validateSubdomainName } from "../utils/index.js";
 import { tryParseLanguageSelection } from "./translation-service.js";
 import { variantOverridesFromParams, variantSettingParams } from "./variant-params.js";
@@ -29,6 +34,10 @@ export interface GenerateInput {
     skipReindex?: boolean;
     /** Resume a scaled catalog at this slice (1-based, default 1) */
     fromSlice?: number;
+    /** Demo customers for the administration (0 = none) */
+    customers?: number;
+    /** Demo orders for the administration (0 = none) */
+    orders?: number;
     /** "all", "none" or comma-separated locales */
     languages?: string;
     variants?: VariantSettingOverrides;
@@ -43,6 +52,10 @@ export interface GenerateRequest {
 }
 
 export type GenerateRequestResult = { request: GenerateRequest } | { error: string };
+
+function demoAmountParam(description: string): z.ZodOptional<z.ZodNumber> {
+    return z.number().int().min(0).max(MAX_DEMO_RECORDS).optional().describe(description);
+}
 
 /** Zod shape for the generate parameters of the MCP tool and the HTTP server body */
 export const generateRequestParams = {
@@ -75,6 +88,12 @@ export const generateRequestParams = {
             'Resume a scaled catalog (blueprint_scale) at this slice, 1-based like the log line "Slice 6/25". ' +
                 "Earlier slices are neither uploaded nor processed, the store-level processors are skipped"
         ),
+    customers: demoAmountParam(
+        `Demo customers for the administration, 0 = none (default: ${DEFAULT_DEMO_CUSTOMERS})`
+    ),
+    orders: demoAmountParam(
+        `Demo orders over the last 12 months, 0 = none (default: ${DEFAULT_DEMO_ORDERS})`
+    ),
     languages: z
         .string()
         .optional()
@@ -95,6 +114,8 @@ export interface GenerateParams extends VariantSettingArgs {
     noTemplate?: boolean;
     skipReindex?: boolean;
     fromSlice?: number;
+    customers?: number;
+    orders?: number;
     languages?: string;
 }
 
@@ -108,6 +129,8 @@ export function generateInputFromParams(params: GenerateParams): GenerateInput {
         noTemplate: params.noTemplate,
         skipReindex: params.skipReindex,
         fromSlice: params.fromSlice,
+        customers: params.customers,
+        orders: params.orders,
         languages: params.languages,
         variants: variantOverridesFromParams(params),
     };
@@ -145,6 +168,8 @@ export function buildGenerateRequest(
                 noTemplate: input.noTemplate ?? false,
                 skipReindex: input.skipReindex ?? false,
                 fromSlice: input.fromSlice ?? 1,
+                customers: input.customers,
+                orders: input.orders,
                 languages: languages.selection,
                 variants,
             },
@@ -156,13 +181,22 @@ function isPositiveWholeNumber(value: number | undefined): boolean {
     return value === undefined || (Number.isInteger(value) && value > 0);
 }
 
-/** "Error: ..." line for products or fromSlice that is not a positive whole number */
+function isDemoAmount(value: number | undefined): boolean {
+    if (value === undefined) return true;
+    return Number.isInteger(value) && value >= 0 && value <= MAX_DEMO_RECORDS;
+}
+
+/** "Error: ..." line for a number outside its valid range */
 function invalidNumberError(input: GenerateInput): string | undefined {
     if (!isPositiveWholeNumber(input.products)) {
         return `Error: products must be a positive whole number (got: ${input.products})`;
     }
     if (!isPositiveWholeNumber(input.fromSlice)) {
         return `Error: fromSlice must be a whole number of 1 or more (got: ${input.fromSlice})`;
+    }
+    const demoAmount = (["customers", "orders"] as const).find((key) => !isDemoAmount(input[key]));
+    if (demoAmount) {
+        return `Error: ${demoAmount} must be a whole number from 0 to ${MAX_DEMO_RECORDS} (got: ${input[demoAmount]})`;
     }
     return undefined;
 }

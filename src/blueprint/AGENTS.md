@@ -22,6 +22,10 @@ blueprint/
 ├── color-system.ts       # Colour system (no AI): normalise shades, "Color" + "Color family" groups
 ├── property-synonyms.ts  # Merge synonym property groups before upload (keeps multi-value groups), find single-option groups (no AI)
 ├── price-display.ts      # applyPriceDisplay: one product per product box price line, sale style split (no AI)
+├── admin-demo-data.ts    # applyAdminDemoData: demo customers + orders for the administration (no AI)
+├── customers.ts          # planCustomers, resolveSignUpDate (seeded per store)
+├── orders.ts             # planOrders, resolveOrderDate (dates relative to the upload)
+├── order-stock.ts        # Line items within the stock, variantOptionsAt
 ├── scale.ts              # scaleCatalog: copy a hydrated seed to N products for load tests (no AI)
 ├── index.ts              # Re-exports
 └── hydrators/            # Specialized hydration modules
@@ -143,6 +147,34 @@ colour gets an edited copy of each parent view via `ImageProvider.editImage`:
   (own gallery + cover, own `Color family`), see `src/post-processors/AGENTS.md`
 - Products with `metadata.imageSourceId` (scale copies) get no tasks and are not counted: they
   use the colour images of their source product
+
+### Demo customers and orders
+
+`applyAdminDemoData(blueprint, { customers, orders })` (`admin-demo-data.ts`) fills
+`blueprint.customers` (default 50) and `blueprint.orders` (default 300). `generate` calls it after
+the variants are final, so older blueprints and templates get the data too. No AI.
+
+- **Deterministic:** everything is seeded by the store name. IDs come from `deterministicUUID()`,
+  emails are `first.last@<store>.example`, so two stores in one shop never collide.
+- **Existing data stays** unless `--customers` / `--orders` ask for another amount, or an order
+  points to a product, variant or customer that is gone. Then both lists are planned again.
+  0 stores an empty list, which stays off. Scaled catalogs get data only for explicit amounts.
+- **Buyers:** `{ type: "customer", customerId }` or `{ type: "demo-login", email }`. The demo logins
+  (`DEMO_CUSTOMERS`) have random IDs in Shopware, so look them up by email. A guest has exactly
+  one order; guests without one become normal accounts.
+- **Dates are relative:** `daysAgo` and `minuteOfDay`, resolved at upload with
+  `resolveOrderDate(order, now)` and `resolveSignUpDate(customer, now)`. An order is never in the
+  future and never older than its customer.
+- **States** come from `ORDER_STATE_COMBINATIONS` with a weight per order age. Cancelled orders have
+  no promotion code, because Shopware counts them as redemptions.
+  A fixed discount (SAVE15) only goes to orders worth at least three times its amount.
+- **Order IDs** are a hash of the order's content (variants by their option names), not of its
+  position. The upload skips existing orders, so other content must never reuse an ID. Stored
+  orders keep their ID.
+- **Stock:** orders use at most half of a product's stock and 5 units per variant; cancelled
+  orders do not count. With too little stock there are fewer orders than requested.
+- **Variants:** `variantIndex` counts through the variant groups (last group fastest).
+  `variantOptionsAt(product, variantIndex, maxVariants)` returns the option names.
 
 ### Scale (load-test catalogs)
 

@@ -33,3 +33,28 @@ export function seededPick<T>(items: readonly T[], random: () => number): T {
     }
     return items[Math.floor(random() * items.length)] as T;
 }
+
+/**
+ * Prepare weighted picks: returns a function that gives a random index, where index i comes up
+ * in proportion to weights[i]. Binary search, so it stays fast for thousands of weights.
+ */
+export function createWeightedPicker(
+    weights: readonly number[],
+    random: () => number
+): () => number {
+    let total = 0;
+    const cumulative = weights.map((weight) => (total += weight));
+    if (total <= 0) throw new Error("Cannot pick without a positive weight");
+
+    return () => {
+        const target = random() * total;
+        let low = 0;
+        let high = cumulative.length - 1;
+        while (low < high) {
+            const middle = (low + high) >> 1;
+            if ((cumulative[middle] ?? 0) > target) high = middle;
+            else low = middle + 1;
+        }
+        return low;
+    };
+}

@@ -19,6 +19,7 @@ import type {
 import { blueprintVariantSettings, capVariantConfigs } from "../blueprint/variant-settings.js";
 import { PropertyCache } from "../property-cache.js";
 import { searchAllByEqualsAny, searchAllByFilter } from "../shopware/api-helpers.js";
+import { netFromGross } from "../shopware/tax.js";
 import {
     apiPost,
     cartesianProduct,
@@ -524,11 +525,14 @@ class VariantProcessorImpl implements PostProcessor {
         plans: ProductVariantPlan[]
     ): Promise<OwnedRow[]> {
         if (!plans.some((p) => p.plan.missingCombos.length > 0)) return [];
-        const currencyId = await this.getCurrencyId(context);
+        const [currencyId, { taxRate }] = await Promise.all([
+            this.getCurrencyId(context),
+            context.api.getStandardTax(),
+        ]);
         return plans.flatMap(({ product, resolution, plan }) =>
             plan.missingCombos.map((combo) => ({
                 ownerId: product.id,
-                row: variantRow(product, resolution.resolved, combo, currencyId),
+                row: variantRow(product, resolution.resolved, combo, { currencyId, taxRate }),
             }))
         );
     }
@@ -696,7 +700,7 @@ function variantRow(
     product: { id: string; price: number },
     resolvedGroups: ResolvedVariantGroup[],
     combo: PropertyOption[],
-    currencyId: string
+    { currencyId, taxRate }: { currencyId: string; taxRate: number }
 ): Record<string, unknown> {
     const gross = variantPrice(product.price, resolvedGroups, combo);
     return {
@@ -709,7 +713,7 @@ function variantRow(
             {
                 currencyId,
                 gross,
-                net: Math.round((gross / 1.19) * 100) / 100,
+                net: netFromGross(gross, taxRate),
                 linked: true,
             },
         ],

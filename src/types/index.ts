@@ -33,6 +33,14 @@ export type {
     SalePriceStyle,
     VariantColor,
     VariantConfig,
+    BlueprintCustomer,
+    BlueprintCustomerAddress,
+    BlueprintOrder,
+    BlueprintOrderItem,
+    DeliveryState,
+    OrderCustomerRef,
+    OrderState,
+    PaymentState,
 } from "./blueprint.js";
 export { DEFAULT_BLUEPRINT_CONFIG, PRICE_DISPLAY_ROLES } from "./blueprint.js";
 

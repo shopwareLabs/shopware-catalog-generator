@@ -954,7 +954,9 @@ export class ShopwareCleanup extends ShopwareClient {
         if (options.deleteSalesChannel) {
             await runCleanupStep(result.errors, "SalesChannel", async () => {
                 result.salesChannelDeleted = await this.deleteSalesChannel(id);
-                if (!result.salesChannelDeleted) return;
+                if (!result.salesChannelDeleted) {
+                    throw new Error("Shopware refused it, its answer is in the log file");
+                }
                 result.rootCategoryDeleted = await this.deleteRootCategory(navigationCategoryId);
             });
         }

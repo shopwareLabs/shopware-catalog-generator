@@ -48,6 +48,8 @@ bun run generate --name=music --description="Musical instruments and accessories
 | `--no-template`  | flag   | `false`            | Skip checking for pre-generated templates                                          |
 | `--skip-reindex` | flag   | `false`            | Leave the shop unindexed after the post-processors (run `dal:refresh:index` later) |
 | `--from-slice`   | number | `1`                | Scaled catalog: resume at this slice (1-based, "Slice 6/25" in the log)            |
+| `--customers`    | number | existing, else 50  | Demo customers, 0 = none (max 10000)                                               |
+| `--orders`       | number | existing, else 300 | Demo orders over the last 12 months, 0 = none (max 10000)                          |
 
 ### Process
 
@@ -302,7 +304,7 @@ bun run cleanup -- --salesChannel="music" --full --delete
 | Flag              | Type   | Default      | Description                                                     |
 | ----------------- | ------ | ------------ | --------------------------------------------------------------- |
 | `--salesChannel`  | string | _(required)_ | SalesChannel to clean up                                        |
-| `--delete`        | flag   | `false`      | Also delete the SalesChannel itself                             |
+| `--delete`        | flag   | `false`      | Also delete the SalesChannel with its orders and customers      |
 | `--props`         | flag   | `false`      | Also delete the property groups that only its products use      |
 | `--manufacturers` | flag   | `false`      | Same as adding `manufacturers` to `--processors`                |
 | `--processors`    | string | _(none)_     | Cleanup specific processor entities (comma-separated, or `all`) |
@@ -310,6 +312,12 @@ bun run cleanup -- --salesChannel="music" --full --delete
 | `--dry-run`       | flag   | `false`      | Preview what would be deleted                                   |
 
 The core cleanup also deletes the store's page, banner and theme images that nothing shows any more.
+`--delete` deletes **all** orders, customers, newsletter recipients and reviews of the SalesChannel
+first, also the ones added by hand, because Shopware keeps a SalesChannel that still has any. The
+output lists hand-added orders and customers by name; check them with `--dry-run`. Generated ones
+have a `DEMO-` number, a planned ID of the cached blueprint or a demo login email. Without
+`--delete` the core cleanup leaves orders and customers alone.
+
 Use `--full --delete`: without it the pages and the theme still exist and keep their images. For
 stores that are already deleted it finds the images by file name and, with the cache, the banners.
 With `--full`, a store that is already deleted is a note and not an error: the processor cleanups are

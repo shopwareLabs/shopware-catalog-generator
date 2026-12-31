@@ -55,6 +55,18 @@ describe("buildGenerateRequest", () => {
         expect("request" in result && result.request.options.fromSlice).toBe(6);
     });
 
+    test.each(["customers", "orders"] as const)("%s must be 0 to 10000", (key) => {
+        for (const value of [-1, 2.5, 10_001, Number.NaN]) {
+            expect(buildGenerateRequest({ name: "garden", [key]: value }, {})).toEqual({
+                error: `Error: ${key} must be a whole number from 0 to 10000 (got: ${value})`,
+            });
+        }
+        for (const value of [0, 10_000]) {
+            const result = buildGenerateRequest({ name: "garden", [key]: value }, {});
+            expect("request" in result && result.request.options[key]).toBe(value);
+        }
+    });
+
     test("an empty description falls back to the service default", () => {
         const result = buildGenerateRequest({ name: "garden", description: "" }, {});
         expect("request" in result && result.request.description).toBeUndefined();

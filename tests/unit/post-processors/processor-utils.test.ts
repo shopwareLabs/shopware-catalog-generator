@@ -83,7 +83,7 @@ describe("syncInChunks", () => {
             "product_review",
             "upsert",
             rows(5),
-            2
+            { chunkSize: 2 }
         );
 
         expect(result).toEqual({ written: 5, errors: [], failedRows: [] });
@@ -104,10 +104,24 @@ describe("syncInChunks", () => {
         expect(mockApi.getCallsByEndpoint("_action/sync")).toEqual([]);
     });
 
+    test("passes skipFlows to every chunk", async () => {
+        const { context, mockApi } = createTestContext();
+
+        await syncInChunks(context, "createRows", "customer", "upsert", rows(3), {
+            chunkSize: 2,
+            skipFlows: true,
+        });
+
+        const options = mockApi.getCallsByEndpoint("_action/sync").map((call) => call.options);
+        expect(options).toEqual([{ skipFlows: true }, { skipFlows: true }]);
+    });
+
     test("reports a failed chunk and still writes the others", async () => {
         const { context } = contextFailingWith(["", "Validation failed"]);
 
-        const result = await syncInChunks(context, "createRows", "product", "upsert", rows(5), 2);
+        const result = await syncInChunks(context, "createRows", "product", "upsert", rows(5), {
+            chunkSize: 2,
+        });
 
         expect(result.written).toBe(3);
         expect(result.errors).toEqual([

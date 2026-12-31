@@ -173,20 +173,22 @@ const lines = await runProcessorsForSalesChannel("loadtest", [], false, { fromSl
 
 `GenerateOptions`:
 
-| Field            | Type                      | Default           | Description                                                   |
-| ---------------- | ------------------------- | ----------------- | ------------------------------------------------------------- |
-| `products`       | `number`                  | `90`              | Products to generate                                          |
-| `dryRun`         | `boolean`                 | `false`           | Preview only, no Shopware changes                             |
-| `noTemplate`     | `boolean`                 | `false`           | Skip pre-generated template lookup                            |
-| `languages`      | `LanguageSelection`       | -                 | Translate before upload                                       |
-| `variants`       | `VariantSettingOverrides` | `{}`              | Variant settings for a new blueprint                          |
-| `connection`     | `ShopwareConnection`      | from `SW_ENV_URL` | Integration (CLI/MCP) or admin user (server)                  |
-| `clearCache`     | `boolean`                 | `false`           | Clear the SalesChannel cache first (server)                   |
-| `inspirationUrl` | `string`                  | -                 | Crawl this store before the blueprint (server)                |
-| `skipProcessors` | `boolean`                 | `false`           | Upload only, no post-processors (server)                      |
-| `skipReindex`    | `boolean`                 | `false`           | No shop reindex after the post-processors                     |
-| `fromSlice`      | `number`                  | `1`               | Scaled catalog: resume at this slice (1-based)                |
-| `hooks`          | `GenerateHooks`           | -                 | `onLine` / `onProgress` for live output (server process logs) |
+| Field            | Type                      | Default            | Description                                                   |
+| ---------------- | ------------------------- | ------------------ | ------------------------------------------------------------- |
+| `products`       | `number`                  | `90`               | Products to generate                                          |
+| `dryRun`         | `boolean`                 | `false`            | Preview only, no Shopware changes                             |
+| `noTemplate`     | `boolean`                 | `false`            | Skip pre-generated template lookup                            |
+| `languages`      | `LanguageSelection`       | -                  | Translate before upload                                       |
+| `variants`       | `VariantSettingOverrides` | `{}`               | Variant settings for a new blueprint                          |
+| `connection`     | `ShopwareConnection`      | from `SW_ENV_URL`  | Integration (CLI/MCP) or admin user (server)                  |
+| `clearCache`     | `boolean`                 | `false`            | Clear the SalesChannel cache first (server)                   |
+| `inspirationUrl` | `string`                  | -                  | Crawl this store before the blueprint (server)                |
+| `skipProcessors` | `boolean`                 | `false`            | Upload only, no post-processors (server)                      |
+| `skipReindex`    | `boolean`                 | `false`            | No shop reindex after the post-processors                     |
+| `fromSlice`      | `number`                  | `1`                | Scaled catalog: resume at this slice (1-based)                |
+| `customers`      | `number`                  | existing, else 50  | Demo customers (0 = none)                                     |
+| `orders`         | `number`                  | existing, else 300 | Demo orders (0 = none)                                        |
+| `hooks`          | `GenerateHooks`           | -                  | `onLine` / `onProgress` for live output (server process logs) |
 
 Before translation and upload, `runGenerate` applies the colour system and the price display
 roles (`applyPriceDisplay()`, no AI) to the loaded blueprint, so templates and older blueprints
@@ -249,6 +251,8 @@ A dry run never deletes core data, and `full` runs every processor cleanup plus 
 but only deletes the SalesChannel with `deleteSalesChannel`. The core cleanup first looks up the
 store's property groups and images (`collectStoreInventory`), before processors unlink or delete
 anything, and deletes the unused images last. When the lookup fails, nothing is deleted.
+With `deleteSalesChannel` it also deletes every order and customer of the SalesChannel first and
+lists the hand-added ones (`store-dependents-report.ts`), in a dry run too.
 
 **Adding a command or a parameter:** change the spec in `commands.ts`, map a new CLI flag in
 `commandParamsFromArgs` if its name differs, and add a case to the parity test.

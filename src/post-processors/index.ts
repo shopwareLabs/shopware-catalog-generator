@@ -593,15 +593,36 @@ interface CleanableProcessor {
     cleanup: CleanupFn;
 }
 
-/** Selected processors that implement cleanup(), in selection order */
-function cleanableProcessors(selected: string[]): CleanableProcessor[] {
-    return selected.flatMap((name): CleanableProcessor[] => {
-        const processor = registry.get(name);
-        return processor?.cleanup ? [{ processor, cleanup: processor.cleanup }] : [];
-    });
+/**
+ * Cleanup order: the reverse of the dependencies, so a processor is cleaned before the ones
+ * it builds on. A processor only moves ahead of its own dependencies, all others keep the
+ * selection order.
+ */
+function dependentsFirst(selected: string[]): PostProcessor[] {
+    const processors = [...new Set(selected)].flatMap((name) => registry.get(name) ?? []);
+    const { dependents } = buildDependencyGraph(processors, selected);
+    const ordered = new Set<string>();
+    const visited = new Set<string>();
+
+    const visit = (name: string): void => {
+        if (visited.has(name)) return;
+        visited.add(name);
+        dependents.get(name)?.forEach(visit);
+        ordered.add(name);
+    };
+    processors.forEach((processor) => visit(processor.name));
+
+    return [...ordered].flatMap((name) => registry.get(name) ?? []);
 }
 
-/** Run cleanup for selected post-processors */
+/** Selected processors that implement cleanup(), dependents before their dependencies */
+function cleanableProcessors(selected: string[]): CleanableProcessor[] {
+    return dependentsFirst(selected).flatMap((processor): CleanableProcessor[] =>
+        processor.cleanup ? [{ processor, cleanup: processor.cleanup }] : []
+    );
+}
+
+/** Run cleanup for selected post-processors, dependents before their dependencies */
 export async function cleanupProcessors(
     context: PostProcessorContext,
     selected: string[]
@@ -646,6 +667,7 @@ import { DigitalProductProcessor } from "./digital-product-processor.js";
 import { ImageProcessor } from "./image-processor.js";
 import { ManufacturerProcessor } from "./manufacturer-processor.js";
 import { MediaProductProcessor } from "./media-product-processor.js";
+import { OrderProcessor } from "./order-processor.js";
 import { PromotionProcessor } from "./promotion-processor.js";
 import { ReviewProcessor } from "./review-processor.js";
 import { ThemeProcessor } from "./theme-processor.js";
@@ -671,6 +693,7 @@ export { DigitalProductProcessor } from "./digital-product-processor.js";
 export { ImageProcessor } from "./image-processor.js";
 export { ManufacturerProcessor } from "./manufacturer-processor.js";
 export { MediaProductProcessor } from "./media-product-processor.js";
+export { OrderProcessor } from "./order-processor.js";
 export { PromotionProcessor } from "./promotion-processor.js";
 export { ReviewProcessor } from "./review-processor.js";
 export { ThemeProcessor } from "./theme-processor.js";
@@ -699,6 +722,7 @@ registry.register(CrossSellingProcessor);
 registry.register(CustomerProcessor);
 registry.register(ImageProcessor);
 registry.register(ManufacturerProcessor);
+registry.register(OrderProcessor);
 registry.register(PromotionProcessor);
 registry.register(ReviewProcessor);
 registry.register(ThemeProcessor);

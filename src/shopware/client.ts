@@ -2,6 +2,7 @@ import { ApiClientError } from "@shopware/api-client";
 
 import type { AdminApiClient, Schemas } from "./admin-client.js";
 import type { SearchResult, SyncOperation } from "./api-types.js";
+import type { StandardTax } from "./tax.js";
 
 import {
     capitalizeString as capitalizeStringUtil,
@@ -9,6 +10,7 @@ import {
     logger,
 } from "../utils/index.js";
 import { createShopwareAdminClient } from "./admin-client.js";
+import { loadStandardTax, TAX_CONFIG_DOMAIN } from "./tax.js";
 
 /** Property groups per search page (options are loaded with each group) */
 const PROPERTY_GROUP_PAGE_SIZE = 100;
@@ -310,17 +312,24 @@ export class ShopwareClient {
         }
     }
 
-    /** Get standard tax ID */
-    async getStandardTaxId(): Promise<string> {
-        const { data } = await this.getClient().invoke("searchTax post /search/tax", {
-            body: { limit: 1 },
+    /** Default tax of the shop, see `loadStandardTax` */
+    async getStandardTax(): Promise<StandardTax> {
+        const client = this.getClient();
+        return loadStandardTax({
+            searchTaxes: async () => {
+                const { data } = await client.invoke("searchTax post /search/tax", {
+                    body: { limit: 500 },
+                });
+                return (data as SearchResult<Schemas["Tax"]>).data ?? [];
+            },
+            readConfig: async () => {
+                const { data } = await client.invoke(
+                    "getConfigurationValues get /_action/system-config",
+                    { query: { domain: TAX_CONFIG_DOMAIN } }
+                );
+                return data;
+            },
         });
-        const response = data as SearchResult<Schemas["Tax"]>;
-        const taxData = response.data?.[0];
-        if (!taxData) {
-            throw new Error("No tax rate found");
-        }
-        return taxData.id;
     }
 
     /** Well-known Shopware Storefront sales channel type ID */

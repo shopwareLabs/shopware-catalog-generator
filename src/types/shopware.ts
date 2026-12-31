@@ -242,7 +242,7 @@ export interface MediaEntityPayload {
 export interface CustomerAddressPayload {
     id: string;
     customerId: string;
-    salutationId: string;
+    salutationId?: string;
     firstName: string;
     lastName: string;
     street: string;
@@ -263,8 +263,9 @@ export interface CustomerSyncPayload {
     email: string;
     firstName: string;
     lastName: string;
-    salutationId: string;
-    password: string;
+    salutationId?: string;
+    /** Plain text or a PHP password hash; guests have none */
+    password?: string;
     defaultBillingAddressId: string;
     defaultShippingAddressId: string;
     addresses: CustomerAddressPayload[];

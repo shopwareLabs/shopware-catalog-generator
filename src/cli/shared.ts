@@ -53,6 +53,10 @@ export interface CliArgs {
     skipReindex?: boolean;
     /** --from-slice: resume a scaled catalog at this slice, 1-based (generate, process) */
     fromSlice?: number;
+    /** --customers: demo customers for the administration, 0 = none (generate) */
+    customers?: number;
+    /** --orders: demo orders for the administration, 0 = none (generate) */
+    orders?: number;
     rehydrate?: boolean;
     type?: string;
     /** --languages: "all", "none" or comma-separated locales */

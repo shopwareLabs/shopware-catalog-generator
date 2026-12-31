@@ -54,6 +54,10 @@ const products = await api.searchEntities("product", filters, { limit: 100 });
 // Sync
 await api.syncEntities({ operation: { entity: "product", action: "upsert", payload: [...] }});
 
+// Without flows and their mails (sw-skip-trigger-flow: 1), per call, for syncs and other POST actions
+await api.syncEntities(operations, { skipFlows: true });
+await api.post(`_action/order/${id}/state/process`, body, { skipFlows: true });
+
 // Delete
 await api.deleteEntities("product_review", ids);
 
@@ -158,6 +162,28 @@ Shopware. USD and the locale currencies fall back to the Storefront's default cu
 found. The lookups per locale run in parallel via `getLanguageId()`, `getSnippetSetId()` and
 `getCurrencyId()`.
 
+**Tax (`tax.ts`):** products get the shop's default tax (setting `core.tax.defaultTaxRate`, else the
+tax with the lowest position), and net prices are calculated from its rate. Never pick a tax by
+search order: shops also have reduced and 0% taxes. Demo orders use the rate of the shipping
+country when the tax has a rule for the whole country, like Shopware's cart. Rules for zip codes
+and states are ignored.
+
+**Payment methods, shipping methods and countries** (`checkout-assignments.ts`): a new SalesChannel
+gets every usable one that exists and is active in the shop. Nothing is created, and the defaults
+(`paymentMethodId`, `shippingMethodId`, `countryId`) still come from the Storefront.
+
+| Assigned         | Which                                                                            |
+| ---------------- | -------------------------------------------------------------------------------- |
+| Payment methods  | Active, with a core payment handler. Not direct debit, not plugin or app methods |
+| Shipping methods | All active ones (their availability rules still apply at checkout)               |
+| Countries        | US, DE, AT, CH, FR, NL, GB (active ones) plus the default country                |
+
+Direct debit is left out because it is deprecated and collects no bank data; plugin and app methods
+because they usually need an account. `ensureCheckoutAssignments(salesChannelId)` adds what an existing
+SalesChannel is missing and never removes anything. It only touches SalesChannels whose navigation
+category is named "{Name} Demo-Store" (`isGeneratedSalesChannel`), the root category the generator
+creates. After renaming that category or the SalesChannel, the store is left alone.
+
 **Imperial English domain:** with `imperialEnglishDomain: true` (callers pass `supports("measurementUnits")`, 6.7.1+) the English domain gets `measurementUnits: { system: "imperial", units: { length: "in", weight: "lb" } }`. The other domains stay metric.
 
 ### ShopwareCleanup
@@ -180,6 +206,22 @@ cache, and from its categories. `deleteUnusedMedia()` deletes those without any 
 associations plus the JSON fields that hold media IDs without a foreign key (`cms_slot.config`,
 `slotConfig` of categories, landing pages and products, theme settings). A new place that stores
 media IDs must be added there. A usage search without a result list throws, nothing is deleted.
+
+**Orders (`order-deletion.ts`):** `deleteOrders(api, orderIds, { dryRun })` deletes orders with
+what Shopware leaves behind: documents (storno and credit notes first, they reference the invoice),
+their files (kept by 6.6, private media no search finds), the order versions and the state history.
+All without flows. When a step fails, the orders of that chunk (100) stay and the error names the
+media or version IDs no later run can find. Versions come from documents and from opening an order
+in the administration ("Draft ..."). The second kind is found in `version_commit_data`, which
+Shopware empties after 30 days, so older drafts stay. `planOrderBatches()` (`order-batches.ts`)
+keeps all orders of a customer in one request, apart from customers who keep completed orders:
+otherwise 6.6 and 6.8 leave the order count and turnover of the others unchanged.
+
+**Deleting a SalesChannel (`store-dependents.ts`):** Shopware refuses it while the SalesChannel has
+orders, customers, newsletter recipients or reviews. `deleteStoreDependents()` deletes all of them,
+found by `salesChannelId` only, also the ones added by hand. The cleanup service calls it only with
+`deleteSalesChannel`, before the core cleanup, and stops when something stays. A product feed that
+uses a domain of the store also blocks it; it belongs to another SalesChannel and is not deleted.
 
 **Already deleted stores (`store-leftovers.ts`):** the processor cleanups need the SalesChannel.
 When it is gone, `deleteStoreLeftovers()` deletes landing pages and layouts named `... [<store>]`
