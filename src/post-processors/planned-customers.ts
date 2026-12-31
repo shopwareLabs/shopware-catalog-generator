@@ -91,10 +91,18 @@ export async function uploadPlannedCustomers(
         return { created: 0, skipped, errors: [] };
     }
 
+    const takenEmails = await findTakenEmails(
+        context,
+        missing.map(({ customer }) => customer)
+    );
+    const creatable = missing.filter(({ customer }) => !takenEmails.has(customer.email));
+    const notCreated = skipped + missing.length - creatable.length;
+    if (creatable.length === 0) return { created: 0, skipped: notCreated, errors: [] };
+
     const refs = await loadPlannedCustomerRefs(
         context,
         shared,
-        missing.map(({ customer }) => customer)
+        creatable.map(({ customer }) => customer)
     );
     const now = new Date();
     const sync = await syncInChunks(
@@ -102,7 +110,7 @@ export async function uploadPlannedCustomers(
         "create-planned-customers",
         "customer",
         "upsert",
-        missing.map(({ customer, index }) =>
+        creatable.map(({ customer, index }) =>
             buildPlannedCustomerPayload(customer, index, refs, now)
         ),
         { skipFlows: true }
@@ -110,7 +118,34 @@ export async function uploadPlannedCustomers(
     logger.info(`    ✓ Created ${sync.written} planned customers (${skipped} already existed)`, {
         cli: true,
     });
-    return { created: sync.written, skipped, errors: sync.errors };
+    return { created: sync.written, skipped: notCreated, errors: sync.errors };
+}
+
+/**
+ * Emails of planned accounts that another account of the shop already uses. Shopware rejects the
+ * whole sync request for one such email, so these customers are left out. Guests may share one.
+ */
+async function findTakenEmails(
+    context: PostProcessorContext,
+    customers: BlueprintCustomer[]
+): Promise<Set<string>> {
+    const emails = customers.filter((customer) => !customer.guest).map(({ email }) => email);
+    const found = await searchAllByEqualsAny<{ id: string; email: string; guest: boolean }>(
+        context,
+        "customer",
+        "email",
+        emails,
+        { includes: { customer: ["id", "email", "guest"] } }
+    );
+    const accounts = new Set(found.filter((c) => !c.guest).map((c) => c.email.toLowerCase()));
+    const taken = emails.filter((email) => accounts.has(email.toLowerCase()));
+    if (taken.length > 0) {
+        logger.warn(
+            `    ⚠ Left out ${taken.length} planned customers, their email is already in use: ${taken.join(", ")}`,
+            { cli: true }
+        );
+    }
+    return new Set(taken);
 }
 
 async function loadPlannedCustomerRefs(

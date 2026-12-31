@@ -147,8 +147,8 @@ describe("uploadPlannedCustomers", () => {
             blueprint: createTestBlueprint({ customers }),
         });
         mockApi.mockSearchResponse("customer", [
-            { id: customers[0]?.id },
-            { id: customers[2]?.id },
+            { id: customers[0]?.id, email: customers[0]?.email },
+            { id: customers[2]?.id, email: customers[2]?.email },
         ]);
 
         const result = await uploadPlannedCustomers(context, SHARED);
@@ -158,6 +158,45 @@ describe("uploadPlannedCustomers", () => {
             "DEMO-TEST-STORE-1002",
             "DEMO-TEST-STORE-1004",
         ]);
+    });
+
+    test("leaves out accounts whose email another account uses, but not guests", async () => {
+        const [a, b, c] = planCustomers("test-store", 3);
+        if (!a || !b || !c) throw new Error("expected three customers");
+        const customers = [
+            { ...a, guest: false },
+            { ...b, guest: true },
+            { ...c, guest: false },
+        ];
+        const { context, mockApi } = createTestContext({
+            blueprint: createTestBlueprint({ customers }),
+        });
+        mockApi.mockSearchResponse("customer", [
+            { id: "by-hand-1", email: a.email.toUpperCase(), guest: false },
+            { id: "by-hand-2", email: b.email, guest: false },
+            { id: "by-hand-3", email: c.email, guest: true },
+        ]);
+
+        const result = await uploadPlannedCustomers(context, SHARED);
+
+        expect(result).toEqual({ created: 2, skipped: 1, errors: [] });
+        expect(syncedCustomers(mockApi).map((row) => row.id)).toEqual([b.id, c.id]);
+    });
+
+    test("writes nothing when every email is in use", async () => {
+        const customers = planCustomers("test-store", 1).map((c) => ({ ...c, guest: false }));
+        const { context, mockApi } = createTestContext({
+            blueprint: createTestBlueprint({ customers }),
+        });
+        mockApi.mockSearchResponse("customer", [
+            { id: "by-hand", email: customers[0]?.email, guest: false },
+        ]);
+
+        expect(await uploadPlannedCustomers(context, SHARED)).toMatchObject({
+            created: 0,
+            skipped: 1,
+        });
+        expect(mockApi.getCallsByEndpoint("_action/sync")).toHaveLength(0);
     });
 
     test("writes nothing when all exist or none are planned", async () => {

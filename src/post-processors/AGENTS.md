@@ -321,6 +321,8 @@ Shared by processors that tag customers or orders.
 - Customer numbers are `DEMO-{STORE}-{1001 + index}`, outside the shop's number range.
 - `createdAt` and `firstLogin` are the sign-up date (`resolveSignUpDate`), `lastLogin` is a seeded date since
   then. Guests get no `lastLogin` and no password.
+- Accounts whose email another account of the shop already uses are left out with a warning. Shopware
+  6.7+ rejects the whole sync request for one of them. Orders of these customers are skipped.
 - The password is hashed once locally (bcrypt, `$2y$`), so Shopware does not hash it per customer.
 - Cleanup deletes customers of this SalesChannel that have a demo login email, our number prefix or a
   planned ID, so it works without a cached blueprint. Other customers stay, and the B2B group stays
