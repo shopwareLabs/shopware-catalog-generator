@@ -99,7 +99,7 @@ export {
     withTimeout,
 } from "./retry.js";
 // Seeded random utilities
-export { createSeededRandom, seededPick } from "./seeded-random.js";
+export { createSeededRandom, createWeightedPicker, seededPick } from "./seeded-random.js";
 // Shopware request utilities
 export type { ShopwareRequestContext } from "./shopware-request.js";
 export { apiPatch, apiPost, apiUpload, ShopwareApiError } from "./shopware-request.js";

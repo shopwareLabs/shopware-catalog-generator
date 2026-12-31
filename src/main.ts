@@ -132,6 +132,8 @@ function parseCliArgs(): CliArgs {
         noTemplate: flags["no-template"] === true,
         skipReindex: flags["skip-reindex"] === true,
         fromSlice: numberFlag(flags, "from-slice"),
+        customers: numberFlag(flags, "customers"),
+        orders: numberFlag(flags, "orders"),
         rehydrate: flags.rehydrate === true,
         type: stringFlag(flags, "type"),
         languages: stringFlag(flags, "languages"),
@@ -193,6 +195,8 @@ Options:
                         (run bin/console dal:refresh:index yourself; for chained runs)
   --from-slice=<n>      [generate, process] Resume a scaled catalog at slice n (1-based, like the
                         log line "Slice 6/25"); earlier slices are not uploaded or processed again
+  --customers=<n>       [generate only] Demo customers (default: 50, 0 = none)
+  --orders=<n>          [generate only] Demo orders over the last 12 months (default: 300, 0 = none)
   --e2e=<dir>           [template metadata] e2e-results/<timestamp> of a test-e2e-lanes.sh run
   -i, --interactive     Run interactive wizard
 

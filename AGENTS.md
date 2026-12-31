@@ -44,6 +44,7 @@ src/
 │   ├── hydrator.ts           # Create products/categories/SalesChannels
 │   ├── export.ts             # Export/sync existing data + getExistingPropertyGroups
 │   ├── storefront-check.ts   # Storefront domain checks (expects HTTP 200, injectable fetch)
+│   ├── checkout-assignments.ts # Payment methods, shipping methods and countries of a generated SalesChannel
 │   ├── indexing.ts           # reindexShop: the shop's indexers synchronously after the processors
 │   ├── version.ts            # Shopware version + feature flag detection, supports(feature)
 │   ├── languages.ts          # SalesChannel languages, locale → translation file matching
@@ -85,6 +86,10 @@ src/
 │   ├── color-system.ts       # Colour system: shades in "Color", families in "Color family" (no AI)
 │   ├── property-synonyms.ts  # Merge property groups that name the same thing ("Outlet" / "Outlets")
 │   ├── price-display.ts      # One product per product box price line (list, regulation, From, ...)
+│   ├── admin-demo-data.ts    # applyAdminDemoData: demo customers + orders for the administration (no AI)
+│   ├── customers.ts          # planCustomers, resolveSignUpDate (seeded per store)
+│   ├── orders.ts             # planOrders, resolveOrderDate (dates relative to the upload)
+│   ├── order-stock.ts        # Line items within the stock, variantOptionsAt
 │   ├── scale.ts              # scaleCatalog: copy a hydrated seed to N products (load tests, no AI)
 │   └── hydrators/            # Specialized hydration modules
 │       ├── index.ts          # Re-exports all hydrators
@@ -164,6 +169,8 @@ src/
 │   ├── model-pricing.ts      # OpenAI list prices for the cost forecast (PRICING_AS_OF)
 │   ├── packaging-units.ts    # Units + packaging options (reference prices)
 │   ├── promotions.ts         # Demo promotions (WELCOME10, SUMMER20, SAVE15, FREESHIP)
+│   ├── customer-data.ts      # Fictional names, streets and companies per country (demo customers)
+│   ├── order-data.ts         # Order state combinations, hours, comments, tags (demo orders)
 │   ├── color-families.ts     # 16 colour families for the listing filter (fixed translations)
 │   ├── property-groups.ts    # Curated shades (name, hex, family) + aliases
 │   ├── review-data.ts        # Reviewer names, review templates, buildProductReviews (seeded)
@@ -192,7 +199,7 @@ src/
 │   ├── image-prompt.ts       # withFictionalBranding (no real trademarks in images)
 │   ├── generator-version.ts  # getGeneratorInfo (package.json version + git commit)
 │   ├── uuid.ts               # UUID generation, deterministicUUID(seed), productNumberFor (AI-XXXXXXXXXX)
-│   ├── seeded-random.ts      # Deterministic PRNG (stable reviews across runs)
+│   ├── seeded-random.ts      # Deterministic PRNG (stable reviews, demo customers and orders), weighted picker
 │   ├── arrays.ts             # Array utilities (randomPick, etc.)
 │   ├── shopware-request.ts   # Shopware API request helpers
 │   ├── clone.ts              # cloneDeep - typed structuredClone wrapper
@@ -1503,6 +1510,8 @@ bun run generate \
                            # (default: TRANSLATION_LANGUAGES, else ask in a terminal)
   --skip-reindex           # Leave the shop unindexed after the post-processors
   --from-slice=N           # Scaled catalog: resume at slice N (1-based, see Blueprint Scale)
+  --customers=N            # Demo customers, 0 = none (default: keep existing, else 50; max 10000)
+  --orders=N               # Demo orders, 0 = none (default: keep existing, else 300; max 10000)
 ```
 
 ### Translate Options

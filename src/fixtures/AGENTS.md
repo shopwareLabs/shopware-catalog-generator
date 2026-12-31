@@ -33,6 +33,8 @@ fixtures/
 ├── model-pricing.ts      # OpenAI list prices for the cost forecast (PRICING_AS_OF)
 ├── packaging-units.ts    # Units (pc, kg, m) and packaging options (Pair, Pack, Box, ...) for reference prices
 ├── promotions.ts         # Demo promotions (WELCOME10, SUMMER20, SAVE15, FREESHIP)
+├── customer-data.ts      # CUSTOMER_COUNTRIES (names, streets, cities, VAT ID pattern), COMPANY_WORDS, CUSTOMER_TAGS
+├── order-data.ts         # ORDER_STATE_COMBINATIONS, ORDER_HOUR_WEIGHTS, comments, ORDER_TAGS
 ├── color-families.ts     # 16 colour families ("Color family" filter group), fixed translations, deterministic IDs
 ├── property-groups.ts    # Curated shades (name, hex, family), COLOR_ALIASES, getCuratedShade, image colours
 ├── review-data.ts        # Reviewer names, review templates, buildProductReviews (seeded, stable across runs)
@@ -76,6 +78,13 @@ export const TEXT_ELEMENTS_PAGE: CmsPageFixture = {
 - **Reusable:** Same content across all SalesChannels
 - **Testable:** Fixture data can be unit tested for structure validity
 - **Maintainable:** Content changes are isolated from processor logic
+
+## customer-data.ts and order-data.ts
+
+Data for the demo customers and orders (`src/blueprint/customers.ts`, `orders.ts`). Names, streets
+and companies are fictional; postcodes have the real format of the country.
+`ORDER_STATE_COMBINATIONS` is the one table of allowed order, payment and delivery states
+(Shopware technical names), weighted by order age. Add a combination there, not in the planner.
 
 ## promotions.ts
 

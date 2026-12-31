@@ -202,6 +202,18 @@ const CASES: SurfaceCase[] = [
         server: { name: "garden", fromSlice: 6 },
     },
     {
+        label: "demo customers and orders",
+        cli: ["--name=garden", "--customers=20", "--orders=100"],
+        mcp: { name: "garden", customers: 20, orders: 100 },
+        server: { name: "garden", customers: 20, orders: 100 },
+    },
+    {
+        label: "no demo customers and orders",
+        cli: ["--name=garden", "--customers=0", "--orders=0"],
+        mcp: { name: "garden", customers: 0, orders: 0 },
+        server: { name: "garden", customers: 0, orders: 0 },
+    },
+    {
         label: "languages none",
         cli: ["--name=garden", "--languages=none"],
         mcp: { name: "garden", languages: "none" },
@@ -248,6 +260,15 @@ describe("generate parity: CLI, MCP and server", () => {
 
         expect(resumed[0]?.options.fromSlice).toBe(6);
         expect(defaults[0]?.options.fromSlice).toBe(1);
+    });
+
+    test("passes the demo data amounts on, and leaves them open when not given", async () => {
+        const given = await viaCli(["--name=garden", "--customers=0", "--orders=100"]);
+        const defaults = await viaCli(["--name=garden"]);
+
+        expect(given[0]?.options).toMatchObject({ customers: 0, orders: 100 });
+        expect(defaults[0]?.options.customers).toBeUndefined();
+        expect(defaults[0]?.options.orders).toBeUndefined();
     });
 
     test("TRANSLATION_LANGUAGES is the default on every surface", async () => {

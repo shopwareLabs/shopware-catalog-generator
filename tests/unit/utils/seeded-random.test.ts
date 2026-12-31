@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import { createSeededRandom, seededPick } from "../../../src/utils/seeded-random.js";
+import {
+    createSeededRandom,
+    createWeightedPicker,
+    seededPick,
+} from "../../../src/utils/seeded-random.js";
 import { deterministicUUID } from "../../../src/utils/uuid.js";
 
 describe("createSeededRandom", () => {
@@ -40,5 +44,20 @@ describe("deterministicUUID", () => {
         expect(id).toMatch(/^[0-9a-f]{32}$/);
         expect(deterministicUUID("review:p1:0")).toBe(id);
         expect(deterministicUUID("review:p1:1")).not.toBe(id);
+    });
+});
+
+describe("createWeightedPicker", () => {
+    test("picks in proportion to the weights and never an index with weight 0", () => {
+        const pick = createWeightedPicker([0, 3, 0, 1, 0], createSeededRandom("weights"));
+        const picks = Array.from({ length: 4000 }, pick);
+        expect([...new Set(picks)].sort()).toEqual([1, 3]);
+        const share = picks.filter((index) => index === 1).length / picks.length;
+        expect(share).toBeCloseTo(0.75, 1);
+    });
+
+    test("throws without a positive weight", () => {
+        expect(() => createWeightedPicker([0, 0], Math.random)).toThrow();
+        expect(() => createWeightedPicker([], Math.random)).toThrow();
     });
 });

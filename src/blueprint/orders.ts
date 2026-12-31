@@ -1,0 +1,268 @@
+/**
+ * Demo orders of the blueprint (no AI, no Shopware calls).
+ *
+ * Planned after hydration, because they need the final products and variants. The plan holds no
+ * prices, names or Shopware IDs, and all dates are relative to the upload.
+ */
+
+import type { OrderAge, OrderStateCombination } from "../fixtures/index.js";
+import type {
+    BlueprintCustomer,
+    BlueprintOrder,
+    BlueprintProduct,
+    OrderCustomerRef,
+} from "../types/index.js";
+import type { ItemPicker } from "./order-stock.js";
+
+import {
+    CUSTOMER_COMMENTS,
+    DEMO_CUSTOMERS,
+    INTERNAL_COMMENTS,
+    ORDER_HOUR_WEIGHTS,
+    ORDER_STATE_COMBINATIONS,
+    ORDER_TAGS,
+    PROMOTIONS,
+} from "../fixtures/index.js";
+import {
+    createSeededRandom,
+    createWeightedPicker,
+    deterministicUUID,
+    seededPick,
+} from "../utils/index.js";
+import { startOfDayUtc } from "./customers.js";
+import { createItemPicker } from "./order-stock.js";
+
+/** Orders are spread over this many days, including today */
+export const ORDER_PERIOD_DAYS = 365;
+
+/** Guaranteed orders per demo login, so every login has an order history */
+const ORDERS_PER_DEMO_LOGIN = 3;
+const TODAY_SHARE = 0.02;
+const MAX_GUARANTEED_TODAY = 10;
+const MAX_GUEST_ORDER_SHARE = 0.5;
+const PROMOTION_SHARE = 0.15;
+const CUSTOMER_COMMENT_SHARE = 0.12;
+const INTERNAL_COMMENT_SHARE = 0.1;
+const TAG_SHARE = 0.15;
+const RECENT_DAYS = 3;
+const CURRENT_DAYS = 21;
+/** Share of the weekend orders that move to Monday */
+const WEEKEND_SHIFT_SHARE = 0.4;
+const MAX_CUSTOMER_ATTEMPTS = 50;
+/** Relative frequency of orders with 1, 2, 3, 4 and 5 line items */
+const ITEM_COUNT_WEIGHTS = [48, 27, 14, 7, 4];
+const MINUTES_PER_DAY = 24 * 60;
+
+type Random = () => number;
+
+/** Order before its items and state are known */
+interface OrderSlot {
+    buyer: Buyer;
+    daysAgo: number;
+}
+
+interface Buyer {
+    ref: OrderCustomerRef;
+    business: boolean;
+    /** Orders have to be younger than this */
+    signedUpDaysAgo: number;
+}
+
+export interface OrderPlanInput {
+    storeName: string;
+    products: readonly BlueprintProduct[];
+    customers: readonly BlueprintCustomer[];
+    /** Variant limit of the blueprint (`blueprintVariantSettings().maxVariants`) */
+    maxVariants: number;
+    count: number;
+}
+
+/**
+ * Plan the demo orders of a store, oldest first. Returns fewer orders than requested when the
+ * products do not have enough stock, and none without any stock.
+ */
+export function planOrders(input: OrderPlanInput): BlueprintOrder[] {
+    const random = createSeededRandom(`demo-orders:${input.storeName}`);
+    const pickItems = createItemPicker(input.products, input.maxVariants, random);
+    const planDetails = createDetailPlanner(pickItems, random);
+
+    const drafts: Omit<BlueprintOrder, "id">[] = [];
+    for (const slot of planSlots(input.customers, input.count, random)) {
+        const draft = planDetails(slot);
+        if (draft.items.length === 0) break;
+        drafts.push(draft);
+    }
+
+    return drafts
+        .sort((a, b) => b.daysAgo - a.daysAgo || a.minuteOfDay - b.minuteOfDay)
+        .map((draft, index) => ({
+            id: deterministicUUID(`demo-order:${input.storeName}:${index}`),
+            ...draft,
+        }));
+}
+
+/**
+ * Date of an order for an upload at `now`. Never in the future: today's orders are squeezed into
+ * the time that has passed. Some weekend orders move to Monday, the busiest day of most shops
+ * (the weekday depends on the upload date, so it cannot be planned in the blueprint).
+ */
+export function resolveOrderDate(
+    order: Pick<BlueprintOrder, "id" | "daysAgo" | "minuteOfDay">,
+    now: Date
+): Date {
+    const startOfToday = startOfDayUtc(now, 0).getTime();
+    if (order.daysAgo === 0) {
+        const passed = now.getTime() - startOfToday;
+        return new Date(startOfToday + Math.floor((passed * order.minuteOfDay) / MINUTES_PER_DAY));
+    }
+    const daysAgo = order.daysAgo - weekendShift(order, now);
+    return new Date(startOfDayUtc(now, daysAgo).getTime() + order.minuteOfDay * 60_000);
+}
+
+/** Days until Monday for weekend orders that move, else 0. Never moves an order to today. */
+function weekendShift(order: Pick<BlueprintOrder, "id" | "daysAgo">, now: Date): number {
+    const weekday = startOfDayUtc(now, order.daysAgo).getUTCDay();
+    if (weekday !== 0 && weekday !== 6) return 0;
+    const days = weekday === 6 ? 2 : 1;
+    if (order.daysAgo <= days) return 0;
+    return createSeededRandom(`weekday:${order.id}`)() < WEEKEND_SHIFT_SHARE ? days : 0;
+}
+
+/** Age group of an order, decides which state combinations are likely */
+export function orderAge(daysAgo: number): OrderAge {
+    if (daysAgo <= RECENT_DAYS) return "recent";
+    return daysAgo <= CURRENT_DAYS ? "current" : "old";
+}
+
+/** Who orders when: guests once, some orders today, a history per demo login, then the rest */
+function planSlots(
+    customers: readonly BlueprintCustomer[],
+    count: number,
+    random: Random
+): OrderSlot[] {
+    if (count === 0) return [];
+    const logins = DEMO_CUSTOMERS.map(demoLoginBuyer);
+    const pickBuyer = createBuyerPicker(
+        [...logins, ...customers.filter((customer) => !customer.guest).map(customerBuyer)],
+        logins,
+        random
+    );
+
+    const guestSlots = customers
+        .filter((customer) => customer.guest)
+        .slice(0, Math.floor(count * MAX_GUEST_ORDER_SHARE))
+        .map((guest) => ({ buyer: customerBuyer(guest), daysAgo: guest.signedUpDaysAgo }));
+    const todaySlots = Array.from(
+        { length: Math.min(Math.ceil(count * TODAY_SHARE), MAX_GUARANTEED_TODAY) },
+        () => ({ buyer: pickBuyer(0), daysAgo: 0 })
+    );
+    const loginSlots = Array.from({ length: ORDERS_PER_DEMO_LOGIN }, () => logins)
+        .flat()
+        .map((buyer) => ({ buyer, daysAgo: pickDaysAgo(random) }));
+
+    const planned = [...todaySlots, ...guestSlots, ...loginSlots].slice(0, count);
+    const rest = Array.from({ length: count - planned.length }, () => {
+        const daysAgo = pickDaysAgo(random);
+        return { buyer: pickBuyer(daysAgo), daysAgo };
+    });
+    return [...planned, ...rest];
+}
+
+/** More recent days are more frequent, like in a growing shop */
+function pickDaysAgo(random: Random): number {
+    return Math.floor(random() ** 1.4 * ORDER_PERIOD_DAYS);
+}
+
+function demoLoginBuyer(login: (typeof DEMO_CUSTOMERS)[number]): Buyer {
+    return {
+        ref: { type: "demo-login", email: login.email },
+        business: login.company !== undefined,
+        signedUpDaysAgo: ORDER_PERIOD_DAYS,
+    };
+}
+
+function customerBuyer(customer: BlueprintCustomer): Buyer {
+    return {
+        ref: { type: "customer", customerId: customer.id },
+        business: customer.company !== undefined,
+        signedUpDaysAgo: customer.signedUpDaysAgo,
+    };
+}
+
+/** Long tail: a few regulars order often, most buyers rarely. Only buyers signed up by then. */
+function createBuyerPicker(
+    buyers: readonly Buyer[],
+    fallback: readonly Buyer[],
+    random: Random
+): (daysAgo: number) => Buyer {
+    const pickIndex = createWeightedPicker(
+        buyers.map(() => 0.01 + random() ** 3),
+        random
+    );
+    return (daysAgo) => {
+        for (let attempt = 0; attempt < MAX_CUSTOMER_ATTEMPTS; attempt++) {
+            const buyer = buyers[pickIndex()];
+            if (buyer && buyer.signedUpDaysAgo > daysAgo) return buyer;
+        }
+        return seededPick(fallback, random);
+    };
+}
+
+function createDetailPlanner(
+    pickItems: ItemPicker,
+    random: Random
+): (slot: OrderSlot) => Omit<BlueprintOrder, "id"> {
+    const pickStates = createStatePicker(random);
+    const pickHour = createWeightedPicker(ORDER_HOUR_WEIGHTS, random);
+    const pickItemCount = createWeightedPicker(ITEM_COUNT_WEIGHTS, random);
+
+    return ({ buyer, daysAgo }) => {
+        const { state, paymentState, deliveryState } = pickStates(orderAge(daysAgo));
+        return {
+            customer: buyer.ref,
+            daysAgo,
+            minuteOfDay: pickHour() * 60 + Math.floor(random() * 60),
+            state,
+            paymentState,
+            deliveryState,
+            items: pickItems({
+                items: 1 + pickItemCount(),
+                maxExtraSteps: buyer.business ? 5 : 2,
+                reserve: state !== "cancelled",
+            }),
+            ...planExtras(random),
+        };
+    };
+}
+
+function createStatePicker(random: Random): (age: OrderAge) => OrderStateCombination {
+    const pickerFor = (age: OrderAge): (() => number) =>
+        createWeightedPicker(
+            ORDER_STATE_COMBINATIONS.map((combination) => combination.weights[age]),
+            random
+        );
+    const pickers = {
+        recent: pickerFor("recent"),
+        current: pickerFor("current"),
+        old: pickerFor("old"),
+    };
+    return (age) => ORDER_STATE_COMBINATIONS[pickers[age]()] as OrderStateCombination;
+}
+
+type OrderExtras = Pick<
+    BlueprintOrder,
+    "promotionCode" | "customerComment" | "internalComment" | "tags"
+>;
+
+function planExtras(random: Random): OrderExtras {
+    const extras: OrderExtras = {};
+    if (random() < PROMOTION_SHARE) extras.promotionCode = seededPick(PROMOTIONS, random).code;
+    if (random() < CUSTOMER_COMMENT_SHARE) {
+        extras.customerComment = seededPick(CUSTOMER_COMMENTS, random);
+    }
+    if (random() < INTERNAL_COMMENT_SHARE) {
+        extras.internalComment = seededPick(INTERNAL_COMMENTS, random);
+    }
+    if (random() < TAG_SHARE) extras.tags = [seededPick(ORDER_TAGS, random)];
+    return extras;
+}

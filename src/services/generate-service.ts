@@ -18,13 +18,16 @@ import type {
     LanguageSelection,
     ProductSyncResult,
     SalesChannelFull,
+    SalesChannelInput,
 } from "../types/index.js";
 import type { BlueprintValidationResult } from "../utils/index.js";
 import type { ShopwareConnection } from "./shopware-context.js";
 
 import {
     applyColorSystem,
+    applyAdminDemoData,
     applyPriceDisplay,
+    formatAdminDemoData,
     catalogProductCount,
     catalogSlice,
     catalogSliceCount,
@@ -90,6 +93,10 @@ export interface GenerateOptions {
      * processors are skipped (they ran already). Default 1.
      */
     fromSlice?: number;
+    /** Demo customers besides the demo logins (default: keep existing, else 50; 0 = none) */
+    customers?: number;
+    /** Demo orders (default: keep existing, else 300; 0 = none) */
+    orders?: number;
     /** Shopware to upload to (default: SW_ENV_URL integration) */
     connection?: ShopwareConnection;
     /** Live progress for callers that report while the run is going (HTTP server) */
@@ -201,7 +208,7 @@ export async function runGenerate(
     if (blueprintError) return out.end(blueprintError);
     progress("blueprint", 2, 2);
 
-    const loaded = await loadValidatedBlueprint(salesChannelName, connection, out);
+    const loaded = await loadValidatedBlueprint(salesChannelName, options, connection, out);
     if (typeof loaded === "string") return out.end(loaded);
     const sliceError = fromSliceError(loaded, options.fromSlice);
     if (sliceError) return out.end(sliceError);
@@ -400,6 +407,25 @@ export async function planSliceUpload(
 }
 
 /**
+ * The SalesChannel to upload to. An existing one gets the payment methods, shipping methods and
+ * countries that stores from older generator versions lack.
+ */
+export async function findOrCreateSalesChannel(
+    dataHydrator: Pick<
+        DataHydrator,
+        "createSalesChannel" | "ensureCheckoutAssignments" | "findSalesChannelByName"
+    >,
+    input: SalesChannelInput
+): Promise<{ salesChannel: SalesChannelFull; isNew: boolean }> {
+    const existing = await dataHydrator.findSalesChannelByName(input.name);
+    if (existing) {
+        await dataHydrator.ensureCheckoutAssignments(existing.id);
+        return { salesChannel: existing, isNew: false };
+    }
+    return { salesChannel: await dataHydrator.createSalesChannel(input), isNew: true };
+}
+
+/**
  * Step 3: SalesChannel, categories, property groups and products. A resumed run does the
  * store setup again (idempotent upserts of the seed-sized tree and groups; they also map the
  * blueprint IDs to the Shopware IDs every slice needs), but not the products of earlier slices.
@@ -412,20 +438,17 @@ async function uploadCatalog(
     const { salesChannelName, blueprint, dataHydrator, shopware } = input;
     progress("upload", 0, 4);
 
-    const existing = await dataHydrator.findSalesChannelByName(salesChannelName);
-    const salesChannel =
-        existing ??
-        (await dataHydrator.createSalesChannel({
-            name: salesChannelName,
-            description: blueprint.salesChannel.description,
-            imperialEnglishDomain: shopware.supports("measurementUnits"),
-            locales: input.locales,
-        }));
-    const verb = existing ? "Using existing" : "Created";
+    const { salesChannel, isNew } = await findOrCreateSalesChannel(dataHydrator, {
+        name: salesChannelName,
+        description: blueprint.salesChannel.description,
+        imperialEnglishDomain: shopware.supports("measurementUnits"),
+        locales: input.locales,
+    });
+    const verb = isNew ? "Created" : "Using existing";
     out.push(`  ${verb} SalesChannel: ${salesChannel.name} (${salesChannel.id})`);
     progress("upload", 1, 4);
 
-    const categoryIdMap = await syncCategories(dataHydrator, blueprint, salesChannel, !existing);
+    const categoryIdMap = await syncCategories(dataHydrator, blueprint, salesChannel, isNew);
     out.push(`  Synced ${categoryIdMap.size} categories`);
     progress("upload", 2, 4);
 
@@ -764,10 +787,11 @@ function partialHydrationWarning(
 
 /**
  * Load the hydrated blueprint, re-hydrate a broken one from a failed run, validate it and
- * apply the colour system. Returns the blueprint or an "Error:" line.
+ * apply the colour system, price display roles and demo data. Returns the blueprint or an "Error:" line.
  */
 async function loadValidatedBlueprint(
     salesChannelName: string,
+    options: GenerateOptions,
     connection: ShopwareConnection,
     out: RunOutput
 ): Promise<HydratedBlueprint | string> {
@@ -785,6 +809,9 @@ async function loadValidatedBlueprint(
     const cache = createCacheFromEnv();
     applyColorSystem(blueprint, cache.loadColorShades(salesChannelName));
     out.push(...formatPriceDisplay(applyPriceDisplay(blueprint)));
+    // After the variants are final: demo orders refer to products and variants
+    const { customers, orders } = options;
+    out.push(...formatAdminDemoData(applyAdminDemoData(blueprint, { customers, orders })));
     cache.saveHydratedBlueprint(salesChannelName, blueprint);
 
     out.push(...partialHydrationWarning(salesChannelName, blueprint, cache));

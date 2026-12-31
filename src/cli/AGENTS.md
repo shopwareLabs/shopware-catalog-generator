@@ -48,6 +48,8 @@ bun run generate --name=music --description="Musical instruments and accessories
 | `--no-template`  | flag   | `false`            | Skip checking for pre-generated templates                                          |
 | `--skip-reindex` | flag   | `false`            | Leave the shop unindexed after the post-processors (run `dal:refresh:index` later) |
 | `--from-slice`   | number | `1`                | Scaled catalog: resume at this slice (1-based, "Slice 6/25" in the log)            |
+| `--customers`    | number | existing, else 50  | Demo customers, 0 = none (max 10000)                                               |
+| `--orders`       | number | existing, else 300 | Demo orders over the last 12 months, 0 = none (max 10000)                          |
 
 ### Process
 

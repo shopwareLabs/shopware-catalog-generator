@@ -8,6 +8,7 @@ import type { BlueprintProduct, HydratedBlueprint } from "../../../src/types/ind
 
 import { createCacheFromEnv } from "../../../src/cache.js";
 import {
+    findOrCreateSalesChannel,
     formatProcessorErrorLine,
     formatProductSyncErrorLine,
     formatStorefrontLine,
@@ -139,6 +140,48 @@ describe("withoutRejectedProducts", () => {
     });
 });
 
+describe("findOrCreateSalesChannel", () => {
+    const store = {
+        id: "sc-1",
+        name: "music",
+        navigationCategoryId: "root-1",
+        typeId: "type-1",
+        languageId: "language-1",
+        paymentMethodId: "payment-1",
+        shippingMethodId: "shipping-1",
+        countryId: "country-1",
+        customerGroupId: "group-1",
+    };
+
+    async function runWith(existing: typeof store | null): Promise<[string[], boolean]> {
+        const calls: string[] = [];
+        const { salesChannel, isNew } = await findOrCreateSalesChannel(
+            {
+                findSalesChannelByName: async () => existing,
+                createSalesChannel: async ({ name }) => {
+                    calls.push(`create ${name}`);
+                    return { ...store, isNew: true };
+                },
+                ensureCheckoutAssignments: async (id) => {
+                    calls.push(`ensure ${id}`);
+                    return 0;
+                },
+            },
+            { name: "music", description: "Music store" }
+        );
+        expect(salesChannel.id).toBe("sc-1");
+        return [calls, isNew];
+    }
+
+    test("completes the checkout assignments of an existing SalesChannel", async () => {
+        expect(await runWith(store)).toEqual([["ensure sc-1"], false]);
+    });
+
+    test("creates a missing SalesChannel", async () => {
+        expect(await runWith(null)).toEqual([["create music"], true]);
+    });
+});
+
 describe("runProcessorsForSalesChannel (resume checks before connecting)", () => {
     const NAME = "resume-store";
     let root = "";
@@ -248,6 +291,17 @@ describe("runGenerate (dry run, blueprint steps)", () => {
         });
         return result.lines;
     }
+
+    test("saves the demo customers and orders in the hydrated blueprint", async () => {
+        saveBlueprints(["Lamp", "Chair"]);
+        const lines = await run({ customers: 4, orders: 3 });
+        expect(lines).toContain("  Demo data: 4 customers, 3 orders");
+
+        const saved = createCacheFromEnv().loadHydratedBlueprint(NAME);
+        expect(saved?.customers).toHaveLength(4);
+        expect(saved?.orders).toHaveLength(3);
+        expect(await run()).not.toContain("  Demo data: 4 customers, 3 orders");
+    });
 
     test("stops before the blueprint and AI hydration when the Shopware login fails", async () => {
         const lines = await run({
